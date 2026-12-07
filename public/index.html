@@ -182,7 +182,11 @@ ul.tight{margin:4px 0 0;padding-left:18px}
 <script src="runtime.js"></script>
 <script>
 "use strict";
-const OBJ=["Wanted a price over the phone","Needs to talk it over first","Getting other quotes","Estimate time didn't work","Price or fee concern","Not the decision maker","Waiting on insurance","Rep never offered an appointment","Missed call, not reached","Form lead, not reached yet","Other"];
+const OBJ=["Scheduling or availability","Shopping around for quotes","Wanted a price over the phone","Estimate fee or cost concern","Needs to think or talk to spouse/owner","Rep never asked for the appointment","Rep promised a callback","Caller said they would call back","Caller hung up or call dropped","Voicemail, not called back yet"];
+/* Older wording for the same reason is folded into the current list, so one reason never shows as two bars. */
+const OBJ_ALIAS={"scheduling conflict":0,"immediate service unavailable":0,"estimate time didn't work":0,"getting other quotes":1,"estimate fee or cost concern":3,"price or fee concern":3,"needs time to decide":4,"needs to talk to spouse or owner":4,"needs to talk it over first":4,"not the decision maker":4,"rep never offered an appointment":5,"caller will call back":7};
+const NOWHY=/^(other|missed call, not reached|form lead, not reached yet|waiting to be read)?$/i;
+const canonObj=o=>{o=String(o||"").trim();const i=OBJ_ALIAS[o.toLowerCase()];return i==null?o:OBJ[i]};
 const COACH=["Ask for the appointment","Handle the price-over-phone request","Build urgency and value","Offer two specific times","Capture name, number and address","Show empathy first","Explain the free estimate","Keep control of the call"];
 const FOLLOW={open:"Needs a call back",called:"Called back",recovered:"Booked on follow-up",closed:"Closed, not interested"};
 const DEFAULT_RULES="A marketing qualified lead (MQL) is a caller who is in our service area, needs tree work done, and is requesting that work.\nNot an MQL: callers outside our service area, vendors and sales calls, job seekers, wrong numbers, spam, billing questions, and calls about an appointment that already exists.";
@@ -284,23 +288,31 @@ function tagState(c){
    Outbound calls never count; their transcripts only supply coaching for the form or call they follow. */
 function buildLeads(){
   const T=c=>new Date(c.ts).getTime(),conv={},out=[];
-  const all=allCalls().filter(c=>!IGNORE.includes(c.phone));
+  const all=allCalls().filter(c=>!IGNORE.includes(c.phone)),obAll={};
+  const realRep=c=>{const n=normRep(repOf(c));return REP_STATES.includes(n)?"":n};
+  all.forEach(c=>{if(c.direction==="outbound"&&realRep(c)){const d=digits(c.phone);if(d.length===10)(obAll[d]=obAll[d]||[]).push(c)}});
+  Object.values(obAll).forEach(a=>a.sort((x,y)=>T(x)-T(y)));
   all.forEach(c=>{if(isConv(c)){const d=digits(c.phone);if(d.length===10)(conv[d]=conv[d]||[]).push(c)}});
   Object.values(conv).forEach(a=>a.sort((x,y)=>T(x)-T(y)));
   all.forEach(r=>{
     if(r.direction==="outbound"||isAband(r))return;
     const st=tagState(r),isForm=r.direction==="form",d=digits(r.phone),t0=T(r);
-    const cs=isForm?(conv[d]||[]).filter(c=>T(c)>t0&&T(c)<=t0+30*864e5):(isConv(r)?[r]:[]).concat((conv[d]||[]).filter(c=>c.direction==="outbound"&&T(c)>t0&&T(c)<=t0+7*864e5));
-    const last=cs[cs.length-1],why=cs.filter(c=>c.objection&&!/not reached/i.test(c.objection)).pop(),named=cs.filter(c=>normRep(repOf(c))!=="Unassigned"&&!REP_STATES.includes(normRep(repOf(c)))&&!isMissed(c))[0],coaching=[];
+    const vm=!isForm&&(/voicemail|missed/.test(String(r.disp||""))||isMissed(r)),shortAns=!isForm&&!vm&&!isConv(r);
+    const cs=isForm?(conv[d]||[]).filter(c=>T(c)>t0&&T(c)<=t0+30*864e5):(isConv(r)&&!vm?[r]:[]).concat((conv[d]||[]).filter(c=>c.direction==="outbound"&&T(c)>t0&&T(c)<=t0+7*864e5));
+    const last=cs[cs.length-1],why=cs.filter(c=>c.objection&&!NOWHY.test(c.objection)).pop(),coaching=[];
+    /* Who owns the lead: the rep who answered it, however short the call. A voicemail, missed call or form goes to the first rep who talks to that person afterwards;
+       if it is booked and no long callback is on record, the first rep who called them back. */
+    let named=!isForm&&!vm&&realRep(r)?r:cs.filter(c=>realRep(c)&&!isMissed(c))[0];
+    const booked0=st==="booked";if(!named&&booked0)named=(obAll[d]||[]).filter(c=>T(c)>t0&&T(c)<=t0+30*864e5)[0];
     cs.forEach(c=>(c.coaching||[]).forEach(x=>{if(coaching.length<4)coaching.push(x)}));
     const booked=st==="booked",not=st==="not";
     out.push(Object.assign({},r,{tid:(last||r).id,ids:[r.id],direction:"inbound",isForm,
       mql:!not&&st!=="",booked,untagged:st==="",csr:booked?"Appointment Set":not?(r.tags||[]).filter(x=>T_NOT.includes(String(x).toLowerCase()))[0]||"Unqualified Lead":st==="qual"?"In Progress":"Not dispositioned",
-      rep:cs.length?(named?normRep(repOf(named)):"Unassigned"):"Not reached yet",repSrc:named?(named.agent&&named.agent!=="none"?"CallRail":"greeting"):"",rec:(last&&last.rec)||r.rec||"",fix:why?why.fixnote||"":"",ovc:booked?((cs.filter(c=>c.ovc).pop()||{}).ovc||""):"",ovnote:booked?((cs.filter(c=>c.ovc).pop()||{}).ovnote||""):"",kind:isForm?(isGive(r)?"giveaway":"form"):"call",
+      rep:named?normRep(repOf(named)):(vm||isForm||!cs.length?"Not reached yet":"Unassigned"),repSrc:named?(named.agent&&named.agent!=="none"?"CallRail":"greeting"):"",rec:(last&&last.rec)||r.rec||"",fix:why?why.fixnote||"":"",ovc:booked?((cs.filter(c=>c.ovc).pop()||{}).ovc||""):"",ovnote:booked?((cs.filter(c=>c.ovc).pop()||{}).ovnote||""):"",kind:isForm?(isGive(r)?"giveaway":"form"):"call",
       ttc:isForm&&cs.length?Math.round((T(cs[0])-t0)/60000):null,
       summary:isForm?((r.summary||"")+(last&&last.summary?" Call: "+last.summary:"")):(r.summary||""),
-      objection:booked||not?null:(why?why.objection:cs.length?"Other":isForm?"Form lead, not reached yet":"Missed call, not reached"),
-      reason:booked||not?"":(why?why.reason:cs.length?"":"No rep has talked to this person yet."),
+      objection:booked||not?null:(why?canonObj(why.objection):cs.length?"Waiting to be read":isForm?"Form, not called back yet":vm?"Voicemail, not called back yet":shortAns?"Caller hung up or call dropped":"Waiting to be read"),
+      reason:booked||not?"":(why?why.reason:cs.length?"The recording has not been read yet.":shortAns?"The call lasted "+(+r.duration||0)+" seconds.":"No rep has talked to this person yet."),
       coaching:booked||not?[]:coaching,quality:last?last.quality:null,quality_why:last?last.quality_why:"",campaign:isForm&&isGive(r)?"giveaway":null}));
   });
   return out.filter(c=>S.cfg.giveaway!==false||c.kind!=="giveaway").sort((a,b)=>T(b)-T(a));
@@ -411,7 +423,7 @@ function viewDashboard(){
     <div class="card" id="coaching"><div class="cardhead"><h2>CSR Coaching Opportunities</h2><a class="go" href="#reps" aria-label="Open performance by rep">→</a></div>
       ${reps.length||others.length?`<div class="tablewrap"><table class="csr"><thead><tr><th>CSR</th><th class="num">Booking Rate</th><th class="num">Booked / Qualified</th></tr></thead><tbody>
       ${reps.map(r=>`<tr><td><a href="#reps" data-act="rep" data-rep="${esc(r.rep)}">${esc(r.rep)}</a></td><td class="num"><span class="rt ${cls(r.rate)}">${r.rate}%</span></td><td class="num">${fmt(r.booked)} / ${fmt(r.mql)}</td></tr>`).join("")}
-      ${others.map(r=>`<tr class="oth"><td>${r.rep==="Unassigned"?"Rep not identified":"No rep reached them yet"}</td><td class="num"><span class="rt">${r.rate}%</span></td><td class="num">${fmt(r.booked)} / ${fmt(r.mql)}</td></tr>`).join("")}
+      ${others.map(r=>`<tr class="oth"><td>${r.rep==="Unassigned"?"Rep not identified":"Not called back yet"}</td><td class="num"><span class="rt">${r.rate}%</span></td><td class="num">${fmt(r.booked)} / ${fmt(r.mql)}</td></tr>`).join("")}
       <tr class="tot"><td>Team total</td><td class="num"><span class="rt ${cls(all0.rate)}">${pctTxt(all0.rate)}</span></td><td class="num">${fmt(all0.booked)} / ${fmt(all0.mql)}</td></tr>
       </tbody></table><div class="sub" style="margin-top:8px">The team rate is total booked ÷ total qualified, so a rep with more leads moves it more. It is not the average of the reps' percentages.</div></div>`:`<div class="empty">No leads in this period.</div>`}
     </div>
@@ -456,12 +468,12 @@ function drawChart(){
 }
 
 function viewNotBooked(){
-  const list=filtered().filter(c=>c.mql&&!c.booked);const rec=list.filter(c=>fu(c).status==="recovered").length;
+  const list=filtered().filter(c=>c.mql&&!c.booked&&(!S.obj||(c.objection||"Other")===S.obj));const rec=list.filter(c=>fu(c).status==="recovered").length;
   const open=list.filter(c=>fu(c).status==="open");const show=(S.nbFilter==="open"?open:list).filter(c=>!S.obj||(c.objection||"Other")===S.obj);
   const sum=c=>{const a=attempts(c);return a.call+a.text+a.email};const none=open.filter(c=>sum(c)===0).length;
   const LAB={call:"Calls",text:"Texts",email:"Emails"};
   return filtersHtml()+`<section class="card">
-    <div class="cardhead"><div><h2>Not booked yet</h2><div class="sub">${fmt(list.length)} qualified leads without an Appointment Set tag (In Progress). ${fmt(open.length)} still outstanding, and ${fmt(none)} of those have had no follow-up at all. ${fmt(rec)} booked on follow-up.</div></div>
+    <div class="cardhead"><div><h2>Not booked yet</h2><div class="sub">${fmt(list.length)} qualified ${list.length===1?"lead":"leads"} without an Appointment Set tag (In Progress)${S.obj?", for the reason picked":""}. ${fmt(open.length)} still outstanding, and ${fmt(none)} of those have had no follow-up at all. ${fmt(rec)} booked on follow-up.</div></div>
       <select id="nb-filter" data-ch="nb" aria-label="Which leads to show"><option value="open"${S.nbFilter==="open"?" selected":""}>Outstanding</option><option value="all"${S.nbFilter==="all"?" selected":""}>All not booked</option></select></div>
     ${S.obj?`<div class="banner" style="margin:0 0 12px">Showing only <b>${esc(S.obj)}</b>: ${fmt(show.length)} ${show.length===1?"lead":"leads"}. <button data-act="obj-clear">Show all reasons</button></div>`:""}
     <div class="sub" style="margin-bottom:10px">Outbound calls from CallRail to a lead's number are counted as call attempts on their own. Use + to log a text or email by hand. A lead booked on follow-up is counted as recovered. The call booking rate still measures the first call.</div>
@@ -734,7 +746,7 @@ function normalize(r,q){
   const mql=r.mql===true,booked=mql&&r.booked===true;
   let rep=q.rep||s(r.rep,60).trim()||"Unassigned";const known=roster().find(n=>n.toLowerCase()===rep.toLowerCase());if(known)rep=known;
   return{ts:q.when,rep,caller:s(r.caller_name,80)||"Unknown",phone:q.phone||s(r.caller_phone,30),service:s(r.service,60),mql,booked,
-    objection:mql&&!booked?(OBJ.includes(r.objection)?r.objection:"Other"):null,reason:mql&&!booked?s(r.unbooked_reason,400):"",
+    objection:mql&&!booked?(OBJ.includes(canonObj(r.objection))?canonObj(r.objection):"Other"):null,reason:mql&&!booked?s(r.unbooked_reason,400):"",
     coaching:(Array.isArray(r.coaching)?r.coaching:[]).slice(0,3).filter(k=>k&&k.note).map(k=>({category:COACH.includes(k.category)?k.category:"Ask for the appointment",note:s(k.note,400)})),
     campaign:r.campaign==="giveaway"?"giveaway":null,quality:QUAL[r.quality]?r.quality:"ok",quality_why:s(r.quality_why,300),summary:s(r.summary,500),followup:"open",added:new Date().toISOString()}}
 async function runQueue(){
@@ -866,8 +878,8 @@ async function runSync(full){
   S.sync.running=false;render();
   if(more&&!S.sync.stop)setTimeout(()=>{if(!S.sync.running)runSync(true)},5000);
 }
-const OBJ_SEED=["Scheduling conflict","Shopping around for quotes","Needs time to decide","Needs to talk to spouse or owner","Immediate service unavailable","Wanted a price over the phone","Estimate fee or cost concern","Rep never asked for the appointment","Caller will call back","Giveaway entry only","Outside service area","Not a request for tree work","Missed call, not reached"];
-function objCats(){const out=[],seen=new Set();OBJ_SEED.concat(allCalls().filter(d=>(d.why2===2||d.objFixed)&&d.objection).map(d=>String(d.objection))).forEach(c=>{const k=c.toLowerCase().trim();if(k&&!seen.has(k)){seen.add(k);out.push(c)}});return out}
+const OBJ_SEED=OBJ;
+function objCats(){const out=[],seen=new Set();OBJ_SEED.concat(allCalls().filter(d=>(d.why2===2||d.objFixed)&&d.objection&&!NOWHY.test(d.objection)).map(d=>canonObj(d.objection))).forEach(c=>{const k=c.toLowerCase().trim();if(k&&!seen.has(k)){seen.add(k);out.push(c)}});return out}
 const AGENTS={June:"USR01a1ef79b3b871b99475852ca04963bc",Paige:"USRc3e712cd6c664186b857cff8b567ac2c",Nick:"USRd8f13749e8d74bd6ad4a05fffd669736"};
 const upd=async(id,o)=>{await S.db.doc("calls/"+id).update(o);const d=S.map.get(id);if(d)Object.assign(d,o);await new Promise(r=>setTimeout(r,120))};
 /* CallRail knows which user handled a call but only reports it as a count. Asking for one user, one day and one exact call length pins a single call. */

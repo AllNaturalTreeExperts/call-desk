@@ -44,3 +44,5 @@ Only people already added on the People page can sign in with Google; their Goog
 - `CALLRAIL_ACCOUNT_ID` is already set to the All Natural Tree Experts account.
 - Set `ANTHROPIC_MODEL` to change which Claude model reads the calls.
 - To run it on a laptop: `npm install`, then `OWNER_EMAIL=you@example.com OWNER_PASSWORD=a-long-password npm start`. Without `DATABASE_URL` it stores data in `local-data.json`.
+
+Updates pushed to `main` deploy to Render automatically (Render GitHub app installed on this repository).

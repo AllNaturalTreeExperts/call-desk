@@ -134,7 +134,7 @@ app.delete("/api/docs/:coll/:id", auth, coll, wrap(async (req, res) => { if (!ca
 
 /* ---------- CallRail (read only) ---------- */
 async function callrail(pathname, params) {
-  const key = process.env.CALLRAIL_API_KEY, acc = process.env.CALLRAIL_ACCOUNT_ID;
+  const key = (process.env.CALLRAIL_API_KEY || "").trim(), acc = (process.env.CALLRAIL_ACCOUNT_ID || "").trim();
   if (!key || !acc) throw fail(400, "not_granted", "CallRail isn't connected. Add CALLRAIL_API_KEY and CALLRAIL_ACCOUNT_ID on the host.");
   const u = new URL(`https://api.callrail.com/v3/a/${acc}/${pathname}`);
   Object.entries(params || {}).forEach(([k, v]) => { if (v == null || v === "") return; if (Array.isArray(v)) v.forEach(x => u.searchParams.append(k + "[]", x)); else u.searchParams.set(k, v); });
@@ -170,7 +170,7 @@ app.post("/api/callrail/:tool", auth, need("manager"), wrap(async (req, res) => 
 
 /* ---------- Claude reads the transcripts ---------- */
 app.post("/api/sample", auth, need("manager"), wrap(async (req, res) => {
-  const key = process.env.ANTHROPIC_API_KEY; if (!key) throw fail(400, "not_granted", "Call reading is off. Add ANTHROPIC_API_KEY on the host.");
+  const key = (process.env.ANTHROPIC_API_KEY || "").trim(); if (!key) throw fail(400, "not_granted", "Call reading is off. Add ANTHROPIC_API_KEY on the host.");
   const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
     body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5", max_tokens: 2000, system: "Reply with one JSON object and nothing else.", messages: [{ role: "user", content: String(req.body.prompt || "").slice(0, 200000) }] }) });
   if (r.status === 429) throw fail(429, "rate_limited", "Claude's rate limit was reached. Try again shortly.");

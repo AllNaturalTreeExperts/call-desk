@@ -549,7 +549,13 @@ function viewAudit(){
     return `<tr><td>${KIND[k]}</td><td class="num">${fmt(l.length)}</td><td class="num">${fmt(l.length-q.length-u)}</td><td class="num">${fmt(b)}</td><td class="num">${fmt(q.length-b)}</td><td class="num">${fmt(u)}</td><td class="num">${fmt(q.length)}</td><td class="num"><b>${pctTxt(pct(b,q.length))}</b></td></tr>`}).join("");
   const sel=S.camp==="all"?base.filter(c=>c.mql):base.filter(c=>c.mql&&kindOf(c)===S.camp);
   const line=c=>`<tr><td style="white-space:nowrap">${dateTime(c.ts)}</td><td>${esc(c.caller||"Unknown")}<div class="sub">${esc(c.phone||"")}${c.nCalls>1?" · "+c.nCalls+" calls":""}</div></td><td>${esc(c.rep||"")}</td><td>${c.booked?`<span class="pill good">Booked</span>`:c.untagged?`<span class="pill crit">Not dispositioned</span>`:`<span class="pill warn">In Progress</span>`}</td><td class="sub">${esc(c.summary||"")}</td></tr>`;
-  return filtersHtml()+`<section class="card"><h2>Audit: how each number is built</h2>
+  const V=S.verify,key=dayKey(w.start)+"|"+dayKey(addDays(w.end,-1)),vOk=V&&V.key===key&&V.rows;
+  const lastSync=S.syncInfo&&S.syncInfo.last_run?new Date(S.syncInfo.last_run):null,newestCall=raw.filter(c=>c.direction==="inbound").map(c=>new Date(c.ts).getTime()).sort((a,b)=>b-a)[0];
+  const check=`<section class="card" style="margin-bottom:16px"><div class="cardhead"><h2>Check against CallRail</h2>${S.mcp?`<button class="primary" data-act="verify"${V&&V.running?" disabled":""}>${V&&V.running?"Checking…":"Check these dates now"}</button>`:""}</div>
+    <p class="sub">Last sync: ${lastSync?lastSync.toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"never"}. Newest inbound call here: ${newestCall?new Date(newestCall).toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"none"}. Calls less than 30 minutes old are held back until CallRail finishes the transcript.</p>
+    ${vOk?`<div class="tablewrap"><table><thead><tr><th>For ${esc(dayKey(w.start))} to ${esc(dayKey(addDays(w.end,-1)))}</th><th class="num">CallRail</th><th class="num">Call Desk</th><th>Match</th></tr></thead><tbody>${V.rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="num">${fmt(r[1])}</td><td class="num">${fmt(r[2])}</td><td>${r[1]===r[2]?'<span class="pill good">✓ Match</span>':`<span class="pill crit">Off by ${fmt(Math.abs(r[1]-r[2]))}</span>`}</td></tr>`).join("")}</tbody></table></div><p class="sub" style="margin-top:8px">Checked ${esc(V.at)}. If a row is off, press Sync now on the dashboard and check again; a difference that stays after a sync is a real problem to report.</p>`:V&&V.err?`<div class="banner">${esc(V.err)}</div>`:`<p class="sub">Press the button to count the same dates in CallRail and compare them with what is stored here.</p>`}
+  </section>`;
+  return filtersHtml()+check+`<section class="card"><h2>Audit: how each number is built</h2>
   <p class="sub" style="max-width:75ch">Counts below come straight from the records loaded on this page, for the dates${S.rep?" and rep":""} picked above. Every lead behind a rate is listed underneath so you can check it against CallRail.</p>
   ${S.loadErr?`<div class="banner">Older records failed to load, so numbers for earlier dates are incomplete. Reload the page; if this stays, tell Claude.</div>`:""}
   <div class="tablewrap"><table><tbody>
@@ -673,6 +679,14 @@ document.addEventListener("click",async e=>{
   else if(act==="unqueue"){S.queue.splice(+el.dataset.i,1);render()}
   else if(act==="apply-dates"){const a=$("#f-from"),b=$("#f-to");if(a&&a.value)S.from=a.value;if(b&&b.value)S.to=b.value;render()}
   else if(act==="kind"){S.camp=el.dataset.k;render()}
+  else if(act==="verify"){const w=windowOf(S.range),a=dayKey(w.start),b=dayKey(addDays(w.end,-1)),key=a+"|"+b;S.verify={running:true,key};render();
+    try{const q={start_date:a,end_date:b,time_zone:"America/New_York",per_page:1,page:1},tot=async(tool,x)=>+((await cr(tool,Object.assign({},q,x))).total_records)||0;
+      const inw=allCalls().filter(c=>inWin(c,w)),has=(c,t)=>(c.tags||[]).some(x=>String(x).toLowerCase()===t),inb=inw.filter(c=>c.direction==="inbound");
+      const rows=[["Inbound calls (all, including form alerts and abandoned)",await tot("list_calls",{direction:"inbound"}),inb.length],
+        ["Inbound calls tagged Appointment Set",await tot("list_calls",{direction:"inbound",tags:["Appointment Set"]}),inb.filter(c=>has(c,"appointment set")).length],
+        ["Inbound calls tagged In Progress",await tot("list_calls",{direction:"inbound",tags:["In Progress"]}),inb.filter(c=>has(c,"in progress")).length],
+        ["Form submissions",await tot("list_form_submissions",{}),inw.filter(c=>c.direction==="form").length]];
+      S.verify={key,rows,at:new Date().toLocaleTimeString([], {hour:"numeric",minute:"2-digit"})}}catch(err){S.verify={key,err:syncErr(err)}}render()}
   else if(act==="logout"){e.preventDefault();await CD.api("POST","/api/logout");location.href="/login"}
   else if(act==="obj"){if(e.target.closest("[data-stop]"))return;S.obj=el.dataset.o||"";S.nbFilter="all";location.hash="#not-booked";render()}
   else if(act==="obj-clear"){S.obj="";render()}

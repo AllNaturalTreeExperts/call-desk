@@ -825,10 +825,10 @@ async function runSync(full){
     found=found.filter(c=>{const t=new Date(c.start_time).getTime();return c.id&&t>lastT&&t<cutoff&&!have.has(c.id)}).sort((a,b)=>new Date(a.start_time)-new Date(b.start_time));
     let read=0;
     for(const c of found){
-      if(n>=150){more=true;break}
+      if(n>=600){more=true;break}
       const doc=baseDoc(c);doc.tags=tagNames(c);if(c.call_disposition)doc.disp=String(c.call_disposition).toLowerCase();if(c.recording_player)doc.rec=String(c.recording_player);let text="";
       if(needsTranscript(c)){
-        if(read>=25){more=true;break}read++;setSync("Reading call "+(n+1)+" of "+found.length+"\u2026");
+        if(read>=100){more=true;break}read++;setSync("Reading call "+(n+1)+" of "+found.length+"\u2026");
         const t=await cr("get_call_transcript",{call_id:c.id});text=redact(String(t.transcription||""));
         if(text.length<40){doc.service="No transcript";doc.summary="CallRail had no transcript for this call yet."}
         else{const r=normalize(await S.sample.json(buildPrompt({text,rep:"",dir:doc.direction,voicemail:!!c.voicemail})),{when:doc.ts,phone:doc.phone,rep:""});
@@ -848,6 +848,7 @@ async function runSync(full){
     setSync(syncErr(e));
   }
   S.sync.running=false;render();
+  if(more&&!S.sync.stop)setTimeout(()=>{if(!S.sync.running)runSync(true)},5000);
 }
 const OBJ_SEED=["Scheduling conflict","Shopping around for quotes","Needs time to decide","Needs to talk to spouse or owner","Immediate service unavailable","Wanted a price over the phone","Estimate fee or cost concern","Rep never asked for the appointment","Caller will call back","Giveaway entry only","Outside service area","Not a request for tree work","Missed call, not reached"];
 function objCats(){const out=[],seen=new Set();OBJ_SEED.concat(allCalls().filter(d=>(d.why2===2||d.objFixed)&&d.objection).map(d=>String(d.objection))).forEach(c=>{const k=c.toLowerCase().trim();if(k&&!seen.has(k)){seen.add(k);out.push(c)}});return out}

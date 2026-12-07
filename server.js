@@ -7,6 +7,8 @@ const PORT = process.env.PORT || 3000;
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 const PROD = process.env.NODE_ENV === "production";
 const RANK = { csr: 1, manager: 2, owner: 3 };
+// "none" or an empty value means Google sign-in is off.
+const GOOGLE_ID = /^(none)?$/i.test((process.env.GOOGLE_CLIENT_ID || "").trim()) ? "" : process.env.GOOGLE_CLIENT_ID.trim();
 const COLLS = ["calls", "transcripts", "followups", "config"];
 
 /* ---------- storage: Postgres when DATABASE_URL is set, a local JSON file otherwise (for trying it on a laptop) ---------- */
@@ -75,16 +77,16 @@ const need = role => (req, res, next) => RANK[req.user.role] >= RANK[role] ? nex
 const pub = u => ({ id: u.id, email: u.email, name: u.name, role: u.role });
 
 /* ---------- sign in ---------- */
-app.get("/api/public", (req, res) => res.json({ google: process.env.GOOGLE_CLIENT_ID || "" }));
+app.get("/api/public", (req, res) => res.json({ google: GOOGLE_ID || "" }));
 app.post("/api/login", wrap(async (req, res) => {
   const u = await store.userByEmail(String(req.body.email || "").trim());
   if (!u || !u.pass_hash || !(await bcrypt.compare(String(req.body.password || ""), u.pass_hash))) throw fail(401, "bad_login", "That email and password don't match.");
   setSession(res, u); res.json(pub(u));
 }));
 app.post("/api/google", wrap(async (req, res) => {
-  if (!process.env.GOOGLE_CLIENT_ID) throw fail(400, "google_off", "Google sign-in isn't set up.");
+  if (!GOOGLE_ID) throw fail(400, "google_off", "Google sign-in isn't set up.");
   const { OAuth2Client } = require("google-auth-library");
-  const ticket = await new OAuth2Client(process.env.GOOGLE_CLIENT_ID).verifyIdToken({ idToken: String(req.body.credential || ""), audience: process.env.GOOGLE_CLIENT_ID });
+  const ticket = await new OAuth2Client(GOOGLE_ID).verifyIdToken({ idToken: String(req.body.credential || ""), audience: GOOGLE_ID });
   const p = ticket.getPayload();
   if (!p || !p.email_verified) throw fail(401, "bad_login", "Google couldn't confirm that email.");
   const u = await store.userByEmail(p.email);

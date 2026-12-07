@@ -1,0 +1,20 @@
+@font-face{font-family:"Masifa";src:url("fonts/MasifaRdCn-ExtraBold.otf") format("opentype");font-weight:500 900;font-display:swap}
+*{box-sizing:border-box}html,body{margin:0}
+body{font-family:"Barlow Semi Condensed","Segoe UI",system-ui,sans-serif;font-size:17px;line-height:1.4;color:#14251a;background:#f1f2f0;min-height:100vh}
+.bar{background:linear-gradient(180deg,#0f3d1a,#0a2f13);padding:18px 24px;display:flex;align-items:center;gap:24px;flex-wrap:wrap}
+.bar img{height:54px}.bar a{color:#fff;margin-left:auto;font-weight:600;text-decoration:none}.bar a:hover{text-decoration:underline}
+main{max-width:980px;margin:0 auto;padding:28px 24px 60px}
+.card{background:#fff;border:1px solid #dfe3dc;border-radius:14px;padding:24px;box-shadow:0 3px 10px rgba(20,37,26,.06)}
+.narrow{max-width:420px;margin:48px auto 0}
+h1,h2{font-family:"Masifa","Barlow Condensed","Arial Narrow",sans-serif;margin:0 0 14px;line-height:1.1}h1{font-size:34px}h2{font-size:24px}
+label{display:grid;gap:5px;font-weight:600;font-size:15px;color:#56635a;margin-bottom:14px}
+input,select,button{font:inherit;color:inherit}
+input,select{border:1px solid #cfd5cc;border-radius:8px;padding:10px 12px;background:#fff;width:100%}
+button{border:1px solid #cfd5cc;border-radius:8px;padding:9px 16px;background:#fff;cursor:pointer;font-weight:600}
+button.primary{background:#1f7a2a;border-color:#1f7a2a;color:#fff;width:100%}button.danger{color:#c9251f}
+:focus-visible{outline:2px solid #ea6c00;outline-offset:2px}
+.msg{min-height:22px;color:#c9251f;font-weight:600;margin:8px 0}.msg.ok{color:#1f8f2c}
+.sub{color:#56635a;font-size:15px}.or{text-align:center;color:#56635a;margin:16px 0 12px}
+table{width:100%;border-collapse:collapse;font-size:16px}th{text-align:left;color:#56635a;font-size:14px;padding:6px 10px 6px 0;border-bottom:1px solid #dfe3dc}
+td{padding:10px 10px 10px 0;border-bottom:1px solid #dfe3dc;vertical-align:middle}td select{width:auto}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0 14px;align-items:end}

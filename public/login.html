@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Tree Experts Call Desk</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&family=Barlow+Semi+Condensed:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="shell.css"></head>
+<body>
+<div class="bar"><img src="logo.png" alt="All Natural Tree Experts"></div>
+<main><div class="card narrow">
+  <h1>Call Desk sign in</h1>
+  <form id="f">
+    <label>Email<input type="email" id="email" autocomplete="username" required></label>
+    <label>Password<input type="password" id="pw" autocomplete="current-password" required></label>
+    <div class="msg" id="msg" role="alert"></div>
+    <button class="primary">Sign in</button>
+  </form>
+  <div id="gwrap" hidden><div class="or">or</div><div id="gbtn" style="display:flex;justify-content:center"></div></div>
+  <p class="sub" style="margin-top:18px">No login yet? Ask the account owner to add you.</p>
+</div></main>
+<script>
+const msg=t=>{document.getElementById("msg").textContent=t||""};
+const post=async(u,b)=>{const r=await fetch(u,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(b),credentials:"same-origin"});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.message||"Sign in failed.");return j};
+document.getElementById("f").addEventListener("submit",async e=>{e.preventDefault();msg("");
+  try{await post("/api/login",{email:document.getElementById("email").value,password:document.getElementById("pw").value});location.href="/"}catch(err){msg(err.message)}});
+fetch("/api/public").then(r=>r.json()).then(p=>{if(!p.google)return;
+  const s=document.createElement("script");s.src="https://accounts.google.com/gsi/client";s.onload=()=>{
+    google.accounts.id.initialize({client_id:p.google,callback:async r=>{try{await post("/api/google",{credential:r.credential});location.href="/"}catch(err){msg(err.message)}}});
+    google.accounts.id.renderButton(document.getElementById("gbtn"),{theme:"outline",size:"large",text:"signin_with"});document.getElementById("gwrap").hidden=false};
+  document.head.appendChild(s)}).catch(()=>{});
+</script>
+</body></html>

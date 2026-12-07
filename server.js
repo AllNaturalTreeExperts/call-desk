@@ -1,0 +1,194 @@
+// Tree Experts Call Desk: standalone server.
+// Logins with three roles, a small document store, and server-side calls to CallRail and Claude so no key ever reaches the browser.
+const express = require("express"), cookieParser = require("cookie-parser"), bcrypt = require("bcryptjs"), jwt = require("jsonwebtoken");
+const fs = require("fs"), path = require("path"), crypto = require("crypto");
+
+const PORT = process.env.PORT || 3000;
+const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+const PROD = process.env.NODE_ENV === "production";
+const RANK = { csr: 1, manager: 2, owner: 3 };
+const COLLS = ["calls", "transcripts", "followups", "config"];
+
+/* ---------- storage: Postgres when DATABASE_URL is set, a local JSON file otherwise (for trying it on a laptop) ---------- */
+let store;
+if (process.env.DATABASE_URL) {
+  const { Pool } = require("pg");
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: /localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL) ? false : { rejectUnauthorized: false } });
+  const q = (t, p) => pool.query(t, p).then(r => r.rows);
+  store = {
+    async init() {
+      await q(`create table if not exists users(id serial primary key, email text unique not null, name text not null default '', role text not null, pass_hash text, created_at timestamptz default now())`);
+      await q(`create table if not exists docs(coll text not null, id text not null, data jsonb not null, updated_at timestamptz not null default now(), primary key(coll,id))`);
+      await q(`create index if not exists docs_coll_updated on docs(coll, updated_at)`);
+    },
+    users: () => q(`select id,email,name,role,(pass_hash is not null) as has_password from users order by id`),
+    userByEmail: async e => (await q(`select * from users where lower(email)=lower($1)`, [e]))[0],
+    userById: async id => (await q(`select * from users where id=$1`, [id]))[0],
+    addUser: async u => (await q(`insert into users(email,name,role,pass_hash) values($1,$2,$3,$4) returning id`, [u.email, u.name || "", u.role, u.pass_hash || null]))[0].id,
+    setUser: (id, u) => q(`update users set name=coalesce($2,name), role=coalesce($3,role), pass_hash=coalesce($4,pass_hash) where id=$1`, [id, u.name ?? null, u.role ?? null, u.pass_hash ?? null]),
+    delUser: id => q(`delete from users where id=$1`, [id]),
+    list: (coll, since) => since ? q(`select id,data,updated_at from docs where coll=$1 and updated_at>$2`, [coll, since]) : q(`select id,data,updated_at from docs where coll=$1`, [coll]),
+    get: async (coll, id) => (await q(`select id,data,updated_at from docs where coll=$1 and id=$2`, [coll, id]))[0],
+    set: (coll, id, data) => q(`insert into docs(coll,id,data,updated_at) values($1,$2,$3,now()) on conflict(coll,id) do update set data=$3, updated_at=now()`, [coll, id, JSON.stringify(data)]),
+    merge: (coll, id, data) => q(`insert into docs(coll,id,data,updated_at) values($1,$2,$3,now()) on conflict(coll,id) do update set data=docs.data || $3::jsonb, updated_at=now()`, [coll, id, JSON.stringify(data)]),
+    del: (coll, id) => q(`delete from docs where coll=$1 and id=$2`, [coll, id]),
+  };
+} else {
+  const FILE = path.join(__dirname, "local-data.json");
+  let d = { users: [], docs: {}, seq: 1 };
+  try { d = JSON.parse(fs.readFileSync(FILE, "utf8")); } catch (_) {}
+  const save = () => fs.writeFileSync(FILE, JSON.stringify(d));
+  const row = (coll, id) => { const x = (d.docs[coll] || {})[id]; return x && { id, data: x.data, updated_at: x.t }; };
+  const put = (coll, id, data) => { (d.docs[coll] = d.docs[coll] || {})[id] = { data, t: new Date().toISOString() }; save(); };
+  store = {
+    async init() {},
+    users: async () => d.users.map(u => ({ id: u.id, email: u.email, name: u.name, role: u.role, has_password: !!u.pass_hash })),
+    userByEmail: async e => d.users.find(u => u.email.toLowerCase() === String(e).toLowerCase()),
+    userById: async id => d.users.find(u => u.id === +id),
+    addUser: async u => { const id = d.seq++; d.users.push({ id, email: u.email, name: u.name || "", role: u.role, pass_hash: u.pass_hash || null }); save(); return id; },
+    setUser: async (id, u) => { const x = d.users.find(v => v.id === +id); if (x) { if (u.name != null) x.name = u.name; if (u.role != null) x.role = u.role; if (u.pass_hash != null) x.pass_hash = u.pass_hash; save(); } },
+    delUser: async id => { d.users = d.users.filter(u => u.id !== +id); save(); },
+    list: async (coll, since) => Object.keys(d.docs[coll] || {}).map(id => row(coll, id)).filter(r => !since || r.updated_at > since),
+    get: async (coll, id) => row(coll, id),
+    set: async (coll, id, data) => put(coll, id, data),
+    merge: async (coll, id, data) => put(coll, id, Object.assign({}, (row(coll, id) || {}).data, data)),
+    del: async (coll, id) => { if (d.docs[coll]) { delete d.docs[coll][id]; save(); } },
+  };
+}
+
+/* ---------- app ---------- */
+const app = express();
+app.set("trust proxy", 1);
+app.use(express.json({ limit: "2mb" }));
+app.use(cookieParser());
+const wrap = f => (req, res) => f(req, res).catch(e => { console.error(e); res.status(e.status || 500).json({ error: e.code || "server_error", message: e.publicMessage || "Something went wrong." }); });
+const fail = (status, code, publicMessage) => Object.assign(new Error(code), { status, code, publicMessage });
+
+function setSession(res, u) {
+  res.cookie("cd", jwt.sign({ id: u.id }, SECRET, { expiresIn: "30d" }), { httpOnly: true, sameSite: "lax", secure: PROD, maxAge: 30 * 864e5 });
+}
+async function auth(req, res, next) {
+  try { const t = jwt.verify(req.cookies.cd || "", SECRET); const u = await store.userById(t.id); if (!u) throw 0; req.user = u; next(); }
+  catch (_) { res.status(401).json({ error: "session_expired", message: "Please sign in." }); }
+}
+const need = role => (req, res, next) => RANK[req.user.role] >= RANK[role] ? next() : res.status(403).json({ error: "forbidden", message: "Your role can't do that." });
+const pub = u => ({ id: u.id, email: u.email, name: u.name, role: u.role });
+
+/* ---------- sign in ---------- */
+app.get("/api/public", (req, res) => res.json({ google: process.env.GOOGLE_CLIENT_ID || "" }));
+app.post("/api/login", wrap(async (req, res) => {
+  const u = await store.userByEmail(String(req.body.email || "").trim());
+  if (!u || !u.pass_hash || !(await bcrypt.compare(String(req.body.password || ""), u.pass_hash))) throw fail(401, "bad_login", "That email and password don't match.");
+  setSession(res, u); res.json(pub(u));
+}));
+app.post("/api/google", wrap(async (req, res) => {
+  if (!process.env.GOOGLE_CLIENT_ID) throw fail(400, "google_off", "Google sign-in isn't set up.");
+  const { OAuth2Client } = require("google-auth-library");
+  const ticket = await new OAuth2Client(process.env.GOOGLE_CLIENT_ID).verifyIdToken({ idToken: String(req.body.credential || ""), audience: process.env.GOOGLE_CLIENT_ID });
+  const p = ticket.getPayload();
+  if (!p || !p.email_verified) throw fail(401, "bad_login", "Google couldn't confirm that email.");
+  const u = await store.userByEmail(p.email);
+  if (!u) throw fail(403, "not_invited", "That Google account hasn't been added to the Call Desk. Ask the account owner to add " + p.email + ".");
+  setSession(res, u); res.json(pub(u));
+}));
+app.post("/api/logout", (req, res) => { res.clearCookie("cd"); res.json({ ok: true }); });
+app.get("/api/me", auth, (req, res) => res.json(pub(req.user)));
+app.post("/api/password", auth, wrap(async (req, res) => {
+  const p = String(req.body.password || ""); if (p.length < 10) throw fail(400, "weak", "Use at least 10 characters.");
+  await store.setUser(req.user.id, { pass_hash: await bcrypt.hash(p, 11) }); res.json({ ok: true });
+}));
+
+/* ---------- people (account owner only) ---------- */
+app.get("/api/users", auth, need("owner"), wrap(async (req, res) => res.json(await store.users())));
+app.post("/api/users", auth, need("owner"), wrap(async (req, res) => {
+  const email = String(req.body.email || "").trim().toLowerCase(), role = String(req.body.role || "csr"), pw = String(req.body.password || "");
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw fail(400, "bad_email", "Enter a full email address.");
+  if (!RANK[role]) throw fail(400, "bad_role", "Pick CSR, manager or owner.");
+  if (pw && pw.length < 10) throw fail(400, "weak", "Use at least 10 characters for the password.");
+  if (await store.userByEmail(email)) throw fail(409, "exists", "That email is already on the list.");
+  const id = await store.addUser({ email, name: String(req.body.name || "").slice(0, 80), role, pass_hash: pw ? await bcrypt.hash(pw, 11) : null });
+  res.json({ id });
+}));
+app.patch("/api/users/:id", auth, need("owner"), wrap(async (req, res) => {
+  const id = +req.params.id, role = req.body.role, pw = req.body.password;
+  if (role != null && !RANK[role]) throw fail(400, "bad_role", "Pick CSR, manager or owner.");
+  if (pw != null && String(pw).length < 10) throw fail(400, "weak", "Use at least 10 characters for the password.");
+  if (role && role !== "owner" && id === req.user.id) throw fail(400, "self", "You can't remove your own owner role.");
+  await store.setUser(id, { name: req.body.name, role, pass_hash: pw ? await bcrypt.hash(String(pw), 11) : null }); res.json({ ok: true });
+}));
+app.delete("/api/users/:id", auth, need("owner"), wrap(async (req, res) => {
+  if (+req.params.id === req.user.id) throw fail(400, "self", "You can't remove yourself."); await store.delUser(+req.params.id); res.json({ ok: true });
+}));
+
+/* ---------- documents ---------- */
+const canWrite = (u, coll) => RANK[u.role] >= (coll === "followups" ? RANK.csr : RANK.manager);
+const coll = (req, res, next) => COLLS.includes(req.params.coll) ? next() : res.status(404).json({ error: "not_found" });
+const out = r => ({ id: r.id, data: r.data, updatedAt: r.updated_at });
+app.get("/api/docs/:coll", auth, coll, wrap(async (req, res) => res.json({ now: new Date().toISOString(), docs: (await store.list(req.params.coll, req.query.since || null)).map(out) })));
+app.get("/api/docs/:coll/:id", auth, coll, wrap(async (req, res) => { const r = await store.get(req.params.coll, req.params.id); res.json(r ? out(r) : { id: req.params.id, missing: true }); }));
+app.put("/api/docs/:coll/:id", auth, coll, wrap(async (req, res) => { if (!canWrite(req.user, req.params.coll)) throw fail(403, "forbidden", "Your role can't change that."); await store.set(req.params.coll, req.params.id, req.body || {}); res.json({ ok: true }); }));
+app.patch("/api/docs/:coll/:id", auth, coll, wrap(async (req, res) => { if (!canWrite(req.user, req.params.coll)) throw fail(403, "forbidden", "Your role can't change that."); await store.merge(req.params.coll, req.params.id, req.body || {}); res.json({ ok: true }); }));
+app.delete("/api/docs/:coll/:id", auth, coll, wrap(async (req, res) => { if (!canWrite(req.user, req.params.coll)) throw fail(403, "forbidden", "Your role can't change that."); await store.del(req.params.coll, req.params.id); res.json({ ok: true }); }));
+
+/* ---------- CallRail (read only) ---------- */
+async function callrail(pathname, params) {
+  const key = process.env.CALLRAIL_API_KEY, acc = process.env.CALLRAIL_ACCOUNT_ID;
+  if (!key || !acc) throw fail(400, "not_granted", "CallRail isn't connected. Add CALLRAIL_API_KEY and CALLRAIL_ACCOUNT_ID on the host.");
+  const u = new URL(`https://api.callrail.com/v3/a/${acc}/${pathname}`);
+  Object.entries(params || {}).forEach(([k, v]) => { if (v == null || v === "") return; if (Array.isArray(v)) v.forEach(x => u.searchParams.append(k + "[]", x)); else u.searchParams.set(k, v); });
+  const r = await fetch(u, { headers: { Authorization: `Token token="${key}"` } });
+  if (r.status === 429) throw fail(429, "rate_limited", "CallRail's rate limit was reached. Try again in a few minutes.");
+  if (r.status === 401 || r.status === 403) throw fail(400, "not_granted", "CallRail rejected the API key.");
+  if (!r.ok) { const t = await r.text(); throw Object.assign(fail(502, "callrail_error", "CallRail returned an error."), { detail: t.slice(0, 300), upstream: r.status }); }
+  return r.json();
+}
+const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] != null).map(k => [k, o[k]]));
+const LISTP = ["start_date", "end_date", "date_range", "time_zone", "direction", "per_page", "page", "search", "sort", "order", "answer_status", "call_type", "lead_status", "company_id", "tags"];
+// CallRail's own name for answered / missed / voicemail / abandoned is call_type; the Call Desk calls it call_disposition.
+const toFields = f => String(f || "").split(",").map(s => s.trim()).filter(Boolean).map(s => s === "call_disposition" ? "call_type" : s).join(",");
+const fixCall = c => { if (c && c.call_disposition == null) c.call_disposition = c.call_type || (c.direction === "outbound" ? "outbound" : c.answered ? "answered" : c.voicemail ? "voicemail" : "missed"); return c; };
+const TOOLS = {
+  async list_calls(i) {
+    const p = pick(i, LISTP); const f = toFields(i.fields); if (f) p.fields = f;
+    let r; try { r = await callrail("calls.json", p); } catch (e) { if (e.upstream !== 400 || !/call_type/.test(f)) throw e; p.fields = f.split(",").filter(x => x !== "call_type").join(","); r = await callrail("calls.json", p); }
+    (r.calls || []).forEach(fixCall); return r;
+  },
+  async get_call(i) { return fixCall(await callrail(`calls/${encodeURIComponent(i.call_id)}.json`, { fields: toFields(i.fields) || "tags,source" })); },
+  async get_call_transcript(i) {
+    const c = await callrail(`calls/${encodeURIComponent(i.call_id)}.json`, { fields: "transcription,conversational_transcript" });
+    const ct = Array.isArray(c.conversational_transcript) ? c.conversational_transcript.map(x => (x.speaker || "Speaker") + ": " + (x.phrase || "")).join("\n") : "";
+    return { call_id: i.call_id, transcription: ct || c.transcription || "" };
+  },
+  list_form_submissions: i => callrail("form_submissions.json", Object.assign(pick(i, LISTP), i.fields ? { fields: i.fields } : {})),
+  get_calls_summary: i => callrail("calls/summary.json", pick(i, ["start_date", "end_date", "date_range", "time_zone", "direction", "agent", "min_duration", "max_duration", "fields", "group_by", "answer_status", "company_id"])),
+};
+app.post("/api/callrail/:tool", auth, need("manager"), wrap(async (req, res) => {
+  const t = TOOLS[req.params.tool]; if (!t) throw fail(404, "not_found", "Unknown CallRail lookup."); res.json(await t(req.body || {}));
+}));
+
+/* ---------- Claude reads the transcripts ---------- */
+app.post("/api/sample", auth, need("manager"), wrap(async (req, res) => {
+  const key = process.env.ANTHROPIC_API_KEY; if (!key) throw fail(400, "not_granted", "Call reading is off. Add ANTHROPIC_API_KEY on the host.");
+  const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
+    body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5", max_tokens: 2000, system: "Reply with one JSON object and nothing else.", messages: [{ role: "user", content: String(req.body.prompt || "").slice(0, 200000) }] }) });
+  if (r.status === 429) throw fail(429, "rate_limited", "Claude's rate limit was reached. Try again shortly.");
+  if (!r.ok) { console.error("anthropic", r.status, (await r.text()).slice(0, 300)); throw fail(502, r.status === 401 ? "not_granted" : "sample_error", "Claude returned an error."); }
+  const j = await r.json(), text = (j.content || []).map(c => c.text || "").join(""), a = text.indexOf("{"), b = text.lastIndexOf("}");
+  try { res.json({ json: JSON.parse(text.slice(a, b + 1)) }); } catch (_) { throw fail(502, "invalid_json", "The answer couldn't be read."); }
+}));
+
+/* ---------- pages ---------- */
+app.get("/healthz", (req, res) => res.send("ok"));
+app.use(express.static(path.join(__dirname, "public"), { extensions: ["html"] }));
+
+(async () => {
+  await store.init();
+  // First start: create the account owner from OWNER_EMAIL / OWNER_PASSWORD so someone can sign in and add everyone else.
+  if (!(await store.users()).length && process.env.OWNER_EMAIL && process.env.OWNER_PASSWORD) {
+    await store.addUser({ email: process.env.OWNER_EMAIL.trim().toLowerCase(), name: process.env.OWNER_NAME || "Account owner", role: "owner", pass_hash: await bcrypt.hash(process.env.OWNER_PASSWORD, 11) });
+    console.log("Created the account owner " + process.env.OWNER_EMAIL);
+  }
+  // First start: begin the CallRail history 30 days back so the first syncs bring in the past month.
+  if (!(await store.get("config", "sync"))) { const t = new Date(Date.now() - 30 * 864e5).toISOString(); await store.set("config", "sync", { last_ts: t, forms_last_ts: t }); }
+  app.listen(PORT, () => console.log("Call Desk listening on " + PORT));
+})();

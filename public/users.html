@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>People · Tree Experts Call Desk</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&family=Barlow+Semi+Condensed:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="shell.css"></head>
+<body>
+<div class="bar"><img src="logo.png" alt="All Natural Tree Experts"><a href="/">← Back to the Call Desk</a></div>
+<main>
+  <h1>People</h1>
+  <div class="card" style="margin-bottom:18px">
+    <h2>Who can sign in</h2>
+    <p class="sub"><b>CSR:</b> sees the dashboard, calls and coaching, and logs follow-ups. <b>Manager:</b> everything a CSR can, plus sync from CallRail, change reasons and edit Setup. <b>Owner:</b> everything, plus this page.</p>
+    <div id="list"></div><div class="msg" id="msg" role="alert"></div>
+  </div>
+  <div class="card">
+    <h2>Add someone</h2>
+    <form id="add"><div class="row">
+      <label>Name<input id="name" required></label>
+      <label>Email<input id="email" type="email" required></label>
+      <label>Role<select id="role"><option value="csr">CSR</option><option value="manager">Manager</option><option value="owner">Owner</option></select></label>
+      <label>Starting password (10+ characters)<input id="pw" type="text" minlength="10" autocomplete="off"></label>
+    </div>
+    <p class="sub">Leave the password empty if they will only sign in with Google. Give them the password yourself; the Call Desk doesn't send emails.</p>
+    <button class="primary" style="width:auto">Add person</button></form>
+  </div>
+</main>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const api=async(m,u,b)=>{const r=await fetch(u,{method:m,headers:b?{"content-type":"application/json"}:{},body:b?JSON.stringify(b):undefined,credentials:"same-origin"});if(r.status===401){location.href="/login";throw new Error("")}const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.message||"That didn't work.");return j};
+const msg=(t,ok)=>{const m=$("#msg");m.textContent=t||"";m.className="msg"+(ok?" ok":"")};
+let me=null;
+async function load(){
+  me=await api("GET","/api/me");if(me.role!=="owner"){location.href="/";return}
+  const us=await api("GET","/api/users");
+  $("#list").innerHTML=`<table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Password</th><th></th></tr></thead><tbody>${us.map(u=>`<tr>
+    <td>${esc(u.name)}</td><td>${esc(u.email)}</td>
+    <td><select data-role="${u.id}" aria-label="Role for ${esc(u.name)}"${u.id===me.id?" disabled":""}>${["csr","manager","owner"].map(r=>`<option value="${r}"${u.role===r?" selected":""}>${r==="csr"?"CSR":r[0].toUpperCase()+r.slice(1)}</option>`).join("")}</select></td>
+    <td><button data-pw="${u.id}">${u.has_password?"Reset":"Set"} password</button></td>
+    <td>${u.id===me.id?'<span class="sub">You</span>':`<button class="danger" data-del="${u.id}" data-name="${esc(u.name||u.email)}">Remove</button>`}</td></tr>`).join("")}</tbody></table>`;
+}
+document.addEventListener("change",async e=>{const id=e.target.dataset.role;if(!id)return;try{await api("PATCH","/api/users/"+id,{role:e.target.value});msg("Role updated.",true)}catch(err){msg(err.message)}load()});
+let armed=null;
+document.addEventListener("click",async e=>{const t=e.target;
+  if(t.dataset.del){if(armed!==t.dataset.del){armed=t.dataset.del;t.textContent="Click again to remove "+t.dataset.name;return}try{await api("DELETE","/api/users/"+t.dataset.del);msg("Removed.",true)}catch(err){msg(err.message)}armed=null;load()}
+  if(t.dataset.pw){const td=t.parentElement;td.innerHTML=`<input type="text" placeholder="New password, 10+ characters" minlength="10" style="width:220px"> <button data-save="${t.dataset.pw}">Save</button>`;td.querySelector("input").focus()}
+  if(t.dataset.save){try{await api("PATCH","/api/users/"+t.dataset.save,{password:t.parentElement.querySelector("input").value});msg("Password saved.",true)}catch(err){msg(err.message)}load()}});
+$("#add").addEventListener("submit",async e=>{e.preventDefault();try{await api("POST","/api/users",{name:$("#name").value,email:$("#email").value,role:$("#role").value,password:$("#pw").value});msg("Added.",true);e.target.reset()}catch(err){msg(err.message)}load()});
+load();
+</script>
+</body></html>

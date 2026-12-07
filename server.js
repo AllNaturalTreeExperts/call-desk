@@ -179,6 +179,68 @@ app.post("/api/sample", auth, need("manager"), wrap(async (req, res) => {
   try { res.json({ json: JSON.parse(text.slice(a, b + 1)) }); } catch (_) { throw fail(502, "invalid_json", "The answer couldn't be read."); }
 }));
 
+/* ---------- live sync: the server keeps calls, forms and CSR tags current by itself ----------
+   Every 2 minutes it re-reads yesterday and today from CallRail; every hour it re-reads the past 30 days.
+   A CallRail webhook can also call /hooks/callrail/<token>, which runs the 2-day pass within a few seconds.
+   Results come from tags, so they never wait for a transcript. Reading transcripts for coaching happens afterwards. */
+const IGNORE = ["+14046203454"];
+const tagNames = x => (Array.isArray(x && x.tags) ? x.tags : []).map(t => typeof t === "string" ? t : (t && t.name) || "").filter(Boolean).sort();
+const redact = t => String(t).replace(/\b(?:\d[ -]?){12,19}\b/g, "[removed]");
+const needsTranscript = c => !IGNORE.includes(c.customer_phone_number) && (c.direction === "outbound" ? !!c.answered && c.duration >= 45 : c.voicemail ? true : !!c.answered && c.duration >= 8);
+function baseDoc(c) {
+  const out = c.direction === "outbound", robo = IGNORE.includes(c.customer_phone_number);
+  const kind = robo ? ["Robocall", "Known robocall number. Transcript not read."] : out ? ["Outbound attempt", "Outbound call attempt."] : (!c.answered && !c.voicemail) ? ["Missed call", "Caller hung up before anyone answered."] : ["Short call", "Very short call. Transcript not read."];
+  const d = { ts: c.start_time, direction: out ? "outbound" : "inbound", source: "callrail", channel: String(c.source || ""), duration: +c.duration || 0, rep: "Unassigned", caller: String(c.customer_name || "Unknown").trim().slice(0, 80), phone: String(c.customer_phone_number || ""), service: kind[0], mql: false, booked: false, objection: null, reason: "", coaching: [], summary: kind[1] };
+  if (kind[0] === "Missed call") { d.mql = true; d.rep = "Missed call"; d.objection = "Missed call, not reached"; d.reason = "Nobody answered before the caller hung up."; }
+  if (needsTranscript(c)) { d.pending = true; d.service = "Waiting to be read"; d.summary = "This call is counted from its CallRail tag. The recording has not been read for coaching yet."; }
+  return d;
+}
+function formDoc(f) {
+  const fd = f.form_data && typeof f.form_data === "object" ? f.form_data : {}, pick = re => { for (const k in fd) if (re.test(k) && typeof fd[k] === "string" && fd[k].length < 400) return fd[k]; return ""; };
+  const give = /giveaway/i.test(String(f.form_url || "") + " " + Object.values(fd).filter(v => typeof v === "string" && v.length < 200).join(" "));
+  const svc = Object.keys(fd).filter(k => /^input_1\.\d+$/.test(k)).map(k => String(fd[k])).filter(v => v.length < 60).slice(0, 6);
+  const bits = [svc.length ? "Wants: " + svc.join(", ") : "", pick(/big|size/i) ? "Project size: " + pick(/big|size/i) : "", pick(/zip|postal/i) ? "ZIP " + pick(/zip|postal/i) : "", pick(/location|address/i) ? "Address: " + pick(/location|address/i) : "", pick(/^message/i) ? "Message: " + pick(/^message/i) : ""].filter(Boolean);
+  return { ts: f.submitted_at, direction: "form", source: "callrail", channel: String(f.source || ""), duration: 0, rep: "Not reached yet", caller: String(f.formatted_customer_name || f.customer_name || "Unknown").slice(0, 80), phone: String(f.customer_phone_number || ""), email: String(f.customer_email || "").slice(0, 120),
+    service: give ? "Giveaway entry" : "Consultation request", mql: true, booked: false, objection: "Form lead, not reached yet", reason: "No rep has reached this person yet.", coaching: [], campaign: give ? "giveaway" : null,
+    summary: redact((give ? "Giveaway form. " : "Website form. ") + bits.join(". ")).slice(0, 700) };
+}
+async function allPages(tool, listKey, params) {
+  const rows = [];
+  for (let page = 1; page <= 60; page++) { const p = await TOOLS[tool](Object.assign({ per_page: 100, page }, params)); (p[listKey] || []).forEach(r => rows.push(r)); if (!p.total_pages || page >= p.total_pages) break; }
+  return rows;
+}
+let liveBusy = false, liveAgain = false;
+async function liveSync(days) {
+  if (!(process.env.CALLRAIL_API_KEY || "").trim()) return;
+  if (liveBusy) { liveAgain = true; return; }
+  liveBusy = true; let added = 0, changed = 0;
+  try {
+    const start = new Date(Date.now() - days * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    const have = new Map((await store.list("calls")).map(r => [r.id, r.data]));
+    for (const dir of ["inbound", "outbound"]) {
+      for (const c of await allPages("list_calls", "calls", { start_date: start, time_zone: "America/New_York", direction: dir, fields: "source,tags,call_disposition" })) {
+        if (!c.id) continue; const d = have.get(c.id), tags = tagNames(c), disp = String(c.call_disposition || "").toLowerCase(), rec = c.recording_player ? String(c.recording_player) : "";
+        if (!d) { if (Date.now() - new Date(c.start_time).getTime() < 90000) continue;   // let a call that has only just started finish first
+          await store.set("calls", c.id, Object.assign(baseDoc(c), { tags, disp }, rec ? { rec } : {})); added++; }
+        else { const up = {}; if (tags.join("|") !== (Array.isArray(d.tags) ? d.tags.slice().sort() : []).join("|")) up.tags = tags; if (disp && disp !== d.disp) up.disp = disp; if (rec && rec !== d.rec) up.rec = rec;
+          if (Object.keys(up).length) { await store.merge("calls", c.id, up); changed++; } }
+      }
+    }
+    for (const f of await allPages("list_form_submissions", "form_submissions", { start_date: start, time_zone: "America/New_York", fields: "tags" })) {
+      if (!f.id) continue; const d = have.get(f.id), tags = tagNames(f);
+      if (!d) { await store.set("calls", f.id, Object.assign(formDoc(f), { tags })); added++; }
+      else if (tags.join("|") !== (Array.isArray(d.tags) ? d.tags.slice().sort() : []).join("|")) { await store.merge("calls", f.id, { tags }); changed++; }
+    }
+    await store.merge("config", "live", { at: new Date().toISOString(), ok: true, added, changed, error: "" });
+  } catch (e) {
+    console.error("live sync:", e.code || e.message || e);
+    try { await store.merge("config", "live", { failed_at: new Date().toISOString(), ok: false, error: String(e.publicMessage || e.code || "CallRail could not be reached.") }); } catch (_) {}
+  } finally { liveBusy = false; if (liveAgain) { liveAgain = false; setTimeout(() => liveSync(2), 2000); } }
+}
+const HOOK = (process.env.WEBHOOK_TOKEN || crypto.createHash("sha256").update("hook:" + SECRET).digest("hex").slice(0, 32));
+app.post("/hooks/callrail/:token", (req, res) => { if (req.params.token !== HOOK) return res.status(404).end(); res.json({ ok: true }); setTimeout(() => liveSync(2), 3000); });
+app.get("/api/webhook", auth, need("owner"), (req, res) => res.json({ url: `${req.protocol}://${req.get("host")}/hooks/callrail/${HOOK}` }));
+
 /* ---------- pages ---------- */
 app.get("/healthz", (req, res) => res.send("ok"));
 app.use(express.static(path.join(__dirname, "public"), { extensions: ["html"] }));
@@ -192,5 +254,8 @@ app.use(express.static(path.join(__dirname, "public"), { extensions: ["html"] })
   }
   // First start: begin the CallRail history 30 days back so the first syncs bring in the past month.
   if (!(await store.get("config", "sync"))) { const t = new Date(Date.now() - 30 * 864e5).toISOString(); await store.set("config", "sync", { last_ts: t, forms_last_ts: t }); }
+  setTimeout(() => liveSync(30), 15000);   // on start, bring the past 30 days up to date straight away
+  setInterval(() => liveSync(2), +process.env.LIVE_EVERY_MS || 2 * 60000);
+  setInterval(() => liveSync(30), 60 * 60000);
   app.listen(PORT, () => console.log("Call Desk listening on " + PORT));
 })();

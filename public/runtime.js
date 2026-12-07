@@ -22,7 +22,7 @@
       if (j.docs.length) { j.docs.forEach(d => cache[coll].set(d.id, d.data)); emit(coll, j.docs.map(d => d.id)); } } catch (_) {}
   }
   const watching = {};
-  function watch(coll, fn) { (listeners[coll] = listeners[coll] || []).push(fn); if (!watching[coll]) { watching[coll] = true; load(coll).then(() => setInterval(() => poll(coll), 60000)); } }
+  function watch(coll, fn) { (listeners[coll] = listeners[coll] || []).push(fn); if (!watching[coll]) { watching[coll] = true; load(coll).then(() => setInterval(() => poll(coll), 20000)); } }
   function query(coll, st) {
     let rows = Array.from(cache[coll].entries());
     (st.where || []).forEach(([f, op, v]) => { rows = rows.filter(([, d]) => { const x = d[f]; return op === "<=" ? x <= v : op === "<" ? x < v : op === ">=" ? x >= v : op === ">" ? x > v : op === "==" ? x === v : true; }); });

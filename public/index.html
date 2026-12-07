@@ -552,7 +552,7 @@ function viewAudit(){
   const V=S.verify,key=dayKey(w.start)+"|"+dayKey(addDays(w.end,-1)),vOk=V&&V.key===key&&V.rows;
   const lastSync=S.syncInfo&&S.syncInfo.last_run?new Date(S.syncInfo.last_run):null,newestCall=raw.filter(c=>c.direction==="inbound").map(c=>new Date(c.ts).getTime()).sort((a,b)=>b-a)[0];
   const check=`<section class="card" style="margin-bottom:16px"><div class="cardhead"><h2>Check against CallRail</h2>${S.mcp?`<button class="primary" data-act="verify"${V&&V.running?" disabled":""}>${V&&V.running?"Checking…":"Check these dates now"}</button>`:""}</div>
-    <p class="sub">Last sync: ${lastSync?lastSync.toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"never"}. Newest inbound call here: ${newestCall?new Date(newestCall).toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"none"}. Calls less than 30 minutes old are held back until CallRail finishes the transcript.</p>
+    <p class="sub">${S.live&&S.live.at?`Tags and new calls were last checked automatically at ${new Date(S.live.at).toLocaleTimeString([], {hour:"numeric",minute:"2-digit"})}${S.live.ok===false?" (the latest check failed: "+esc(S.live.error||"")+")":""}. `:""}Last full sync: ${lastSync?lastSync.toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"never"}. Newest inbound call here: ${newestCall?new Date(newestCall).toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"none"}. Calls less than 30 minutes old are held back until CallRail finishes the transcript.</p>
     ${vOk?`<div class="tablewrap"><table><thead><tr><th>For ${esc(dayKey(w.start))} to ${esc(dayKey(addDays(w.end,-1)))}</th><th class="num">CallRail</th><th class="num">Call Desk</th><th>Match</th></tr></thead><tbody>${V.rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="num">${fmt(r[1])}</td><td class="num">${fmt(r[2])}</td><td>${r[1]===r[2]?'<span class="pill good">✓ Match</span>':`<span class="pill crit">Off by ${fmt(Math.abs(r[1]-r[2]))}</span>`}</td></tr>`).join("")}</tbody></table></div><p class="sub" style="margin-top:8px">Checked ${esc(V.at)}. If a row is off, press Sync now on the dashboard and check again; a difference that stays after a sync is a real problem to report.</p>`:V&&V.err?`<div class="banner">${esc(V.err)}</div>`:`<p class="sub">Press the button to count the same dates in CallRail and compare them with what is stored here.</p>`}
   </section>`;
   return filtersHtml()+check+`<section class="card"><h2>Audit: how each number is built</h2>
@@ -828,15 +828,16 @@ async function runSync(full){
     fm=await syncForms(sdata,full);
     newest=last;const lastT=new Date(last).getTime(),cutoff=Date.now()-30*60000;let found=[];
     const floor=new Date("2026-11-20T12:00:00-05:00").getTime(),back=dayKey(Math.max(floor,Date.now()-30*864e5));
-    for(const dir of ["inbound","outbound"])for(let page=1;page<=140;page++){const from=dir==="inbound"?back:dayKey(lastT);
+    const pendOut=realCalls().filter(c=>c.pending&&c.direction==="outbound").map(c=>new Date(c.ts).getTime()).filter(x=>x>0),outFrom=dayKey(Math.min.apply(null,[lastT].concat(pendOut)));
+    for(const dir of ["inbound","outbound"])for(let page=1;page<=140;page++){const from=dir==="inbound"?back:outFrom;
       setSync("Checking "+dir+" calls, page "+page+"…");
       const p=await cr("list_calls",{start_date:from,time_zone:"America/New_York",direction:dir,sort:"start_time",order:"asc",per_page:25,page,fields:"source,tags,call_disposition"});
       const rows=Array.isArray(p.calls)?p.calls:[];
       if(typeof p.total_records!=="number"||rows.length<Math.max(0,Math.min(25,p.total_records-(page-1)*25)))throw{code:"truncated"};
       for(const c of rows){found.push(c);if(c.id){const u=await syncTags(c.id,c);if(dir==="inbound")S.tagUpd=(S.tagUpd||0)+u}}
       if(!p.total_pages||page>=p.total_pages)break}
-    const have=new Set(realCalls().map(c=>c.id));
-    found=found.filter(c=>{const t=new Date(c.start_time).getTime();return c.id&&t>lastT&&t<cutoff&&!have.has(c.id)}).sort((a,b)=>new Date(a.start_time)-new Date(b.start_time));
+    const have=new Set(realCalls().map(c=>c.id)),pend=new Set(realCalls().filter(c=>c.pending).map(c=>c.id));
+    found=found.filter(c=>{const t=new Date(c.start_time).getTime();return c.id&&t<cutoff&&(pend.has(c.id)||(t>lastT&&!have.has(c.id)))}).sort((a,b)=>new Date(a.start_time)-new Date(b.start_time));
     let read=0;
     for(const c of found){
       if(n>=600){more=true;break}
@@ -851,7 +852,7 @@ async function runSync(full){
       }
       await S.db.doc("calls/"+c.id).set(doc);
       if(doc.mql&&text)await S.db.doc("transcripts/"+c.id).set({text:text.slice(0,120000)});
-      n++;newest=c.start_time;await new Promise(r=>setTimeout(r,120));
+      n++;if(new Date(c.start_time)>new Date(newest))newest=c.start_time;await new Promise(r=>setTimeout(r,120));
     }
     await S.db.doc("config/sync").set(Object.assign({},sdata,{last_ts:newest,forms_last_ts:fm.newest||sdata.forms_last_ts||null,last_run:new Date().toISOString(),last_run_count:n+fm.n}));
     const base=n||fm.n||S.tagUpd?"Added "+n+" calls and "+fm.n+" forms, and updated CSR tags on "+S.tagUpd+" records."+(more?" More are waiting. Press Sync now to continue.":""):"Up to date with CallRail.";
@@ -942,6 +943,7 @@ async function init(){
   if(!db){S.loading=false;render();return}
   S.db=db;const slow=setTimeout(()=>{if(S.loading){S.slow=true;render()}},10000);let askedOlder=false;
   claude.use("user").then(async u=>{S.role=u&&u.role;S.canEdit=u?await u.canEdit():null;dataChanged();maybeAuto()}).catch(()=>{});
+  db.doc("config/live").onSnapshot(s=>{S.live=s.exists?s.data():null;dataChanged()},()=>{});
   db.doc("config/sync").onSnapshot(s=>{S.syncInfo=s.exists?s.data():{};if(!S.sync.running){S.sync.msg="";dataChanged()}maybeAuto()},()=>{});
   db.collection("followups").limit(1000).onSnapshot(s=>{s.docs.forEach(d=>{S.fu[d.id]=d.data()});dataChanged()},()=>{});
   db.doc("config/main").onSnapshot(s=>{if(s.exists){const d=s.data();S.cfg={target:+d.target||90,reps:Array.isArray(d.reps)?d.reps:[],rules:d.rules||DEFAULT_RULES,booked:d.booked||DEFAULT_BOOKED,good:d.good||DEFAULT_GOOD,giveaway:d.giveaway!==false,script:d.script||"",block:d.block==null?DEFAULT_BLOCK:d.block};dataChanged()}},()=>{});

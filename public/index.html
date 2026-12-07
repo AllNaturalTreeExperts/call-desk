@@ -200,7 +200,8 @@ const IC={phone:'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" str
   filter:'<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16l-6 7v6l-4 2v-8z"/></svg>'};
 const TITLES={dashboard:"Dashboard",calls:"Calls",reps:"Performance","not-booked":"Coaching",undispositioned:"Undispositioned",audit:"Audit",setup:"Setup",review:"Review","add-calls":"Add calls"};
 
-const S={db:null,sample:null,loading:true,slow:false,dbCalls:[],older:[],mem:[],cfg:{target:90,reps:[],rules:DEFAULT_RULES,booked:DEFAULT_BOOKED,good:DEFAULT_GOOD,script:""},map:new Map(),fu:{},outIdx:{},canEdit:null,mcp:null,camp:"call",from:"",to:"",sync:{running:false,msg:""},syncInfo:null,autoDone:false,
+const DEFAULT_REPS=["June","Paige"];
+const S={db:null,sample:null,loading:true,slow:false,dbCalls:[],older:[],mem:[],cfg:{target:90,reps:DEFAULT_REPS,rules:DEFAULT_RULES,booked:DEFAULT_BOOKED,good:DEFAULT_GOOD,script:""},map:new Map(),fu:{},outIdx:{},canEdit:null,mcp:null,camp:"call",from:"",to:"",sync:{running:false,msg:""},syncInfo:null,autoDone:false,
   range:30,rep:"",openId:null,transcripts:{},nbFilter:"open",draft:{text:"",rep:"",when:"",phone:""},queue:[],running:false,cfgDraft:null,confirmDel:null};
 
 const $=s=>document.querySelector(s);
@@ -946,7 +947,7 @@ async function init(){
   db.doc("config/live").onSnapshot(s=>{S.live=s.exists?s.data():null;dataChanged()},()=>{});
   db.doc("config/sync").onSnapshot(s=>{S.syncInfo=s.exists?s.data():{};if(!S.sync.running){S.sync.msg="";dataChanged()}maybeAuto()},()=>{});
   db.collection("followups").limit(1000).onSnapshot(s=>{s.docs.forEach(d=>{S.fu[d.id]=d.data()});dataChanged()},()=>{});
-  db.doc("config/main").onSnapshot(s=>{if(s.exists){const d=s.data();S.cfg={target:+d.target||90,reps:Array.isArray(d.reps)?d.reps:[],rules:d.rules||DEFAULT_RULES,booked:d.booked||DEFAULT_BOOKED,good:d.good||DEFAULT_GOOD,giveaway:d.giveaway!==false,script:d.script||"",block:d.block==null?DEFAULT_BLOCK:d.block};dataChanged()}},()=>{});
+  db.doc("config/main").onSnapshot(s=>{if(s.exists){const d=s.data();S.cfg={target:+d.target||90,reps:Array.isArray(d.reps)&&d.reps.length?d.reps:DEFAULT_REPS,rules:d.rules||DEFAULT_RULES,booked:d.booked||DEFAULT_BOOKED,good:d.good||DEFAULT_GOOD,giveaway:d.giveaway!==false,script:d.script||"",block:d.block==null?DEFAULT_BLOCK:d.block};dataChanged()}},()=>{});
   db.collection("calls").orderBy("ts","desc").limit(1000).onSnapshot(s=>{
     s.docs.forEach(d=>S.map.set(d.id,toCall(d)));rebuild();
     if(!s.metadata.fromCache||s.size){clearTimeout(slow);S.loading=false;S.slow=false}

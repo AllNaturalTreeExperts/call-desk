@@ -209,6 +209,15 @@ async function allPages(tool, listKey, params) {
   for (let page = 1; page <= 60; page++) { const p = await TOOLS[tool](Object.assign({ per_page: 100, page }, params)); (p[listKey] || []).forEach(r => rows.push(r)); if (!p.total_pages || page >= p.total_pages) break; }
   return rows;
 }
+/* Who handled the call: CallRail records the answering user's email on every call. Turn that into the rep's first name. */
+const REPS = (process.env.REP_NAMES || "June,Paige,Nick").split(",").map(x => x.trim()).filter(Boolean);
+let crUsers = null, crUsersAt = 0;
+async function agentName(email) {
+  email = String(email || "").trim().toLowerCase(); if (!email) return "";
+  const lp = email.split("@")[0], hit = REPS.find(n => lp.startsWith(n.toLowerCase())); if (hit) return hit;
+  if (!crUsers || Date.now() - crUsersAt > 36e5) { try { const u = await callrail("users.json", { per_page: 250 }); crUsers = new Map((u.users || []).map(x => [String(x.email || "").toLowerCase(), String(x.first_name || "").trim()])); crUsersAt = Date.now(); } catch (_) { crUsers = crUsers || new Map(); } }
+  const fn = crUsers.get(email) || ""; return REPS.find(n => n.toLowerCase() === fn.toLowerCase()) || fn || lp;
+}
 let liveBusy = false, liveAgain = false;
 async function liveSync(days) {
   if (!(process.env.CALLRAIL_API_KEY || "").trim()) return;
@@ -218,11 +227,12 @@ async function liveSync(days) {
     const start = new Date(Date.now() - days * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
     const have = new Map((await store.list("calls")).map(r => [r.id, r.data]));
     for (const dir of ["inbound", "outbound"]) {
-      for (const c of await allPages("list_calls", "calls", { start_date: start, time_zone: "America/New_York", direction: dir, fields: "source,tags,call_disposition" })) {
+      for (const c of await allPages("list_calls", "calls", { start_date: start, time_zone: "America/New_York", direction: dir, fields: "source,tags,call_disposition,agent_email" })) {
         if (!c.id) continue; const d = have.get(c.id), tags = tagNames(c), disp = String(c.call_disposition || "").toLowerCase(), rec = c.recording_player ? String(c.recording_player) : "";
+        const agent = await agentName(c.agent_email);
         if (!d) { if (Date.now() - new Date(c.start_time).getTime() < 90000) continue;   // let a call that has only just started finish first
-          await store.set("calls", c.id, Object.assign(baseDoc(c), { tags, disp }, rec ? { rec } : {})); added++; }
-        else { const up = {}; if (tags.join("|") !== (Array.isArray(d.tags) ? d.tags.slice().sort() : []).join("|")) up.tags = tags; if (disp && disp !== d.disp) up.disp = disp; if (rec && rec !== d.rec) up.rec = rec;
+          await store.set("calls", c.id, Object.assign(baseDoc(c), { tags, disp }, rec ? { rec } : {}, agent ? { agent } : {})); added++; }
+        else { const up = {}; if (tags.join("|") !== (Array.isArray(d.tags) ? d.tags.slice().sort() : []).join("|")) up.tags = tags; if (disp && disp !== d.disp) up.disp = disp; if (rec && rec !== d.rec) up.rec = rec; if (agent && agent !== d.agent) up.agent = agent;
           if (Object.keys(up).length) { await store.merge("calls", c.id, up); changed++; } }
       }
     }

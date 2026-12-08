@@ -285,6 +285,40 @@ ${text.slice(0, 24000)}`);
     }
   } catch (e) { console.error("why read:", e.code || e.message || e); } finally { whyBusy = false; }
 }
+/* ---------- remove the two tags CallRail's old automation rules added ("Schedule booked", "Schedule requested") ----------
+   CSRs only use Appointment Set, In Progress and the not-a-lead tags. Every other tag on the record is kept. */
+const DROP_TAGS = ["schedule booked", "schedule requested"];
+async function callrailPut(pathname, body) {
+  const key = (process.env.CALLRAIL_API_KEY || "").trim(), acc = (process.env.CALLRAIL_ACCOUNT_ID || "").trim();
+  const r = await fetch(`https://api.callrail.com/v3/a/${acc}/${pathname}`, { method: "PUT", headers: { Authorization: `Token token="${key}"`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (r.status === 429) throw fail(429, "rate_limited", "CallRail's rate limit was reached.");
+  if (!r.ok) throw Object.assign(fail(502, "callrail_error", "CallRail refused the change."), { detail: (await r.text()).slice(0, 300), upstream: r.status });
+  return r.json();
+}
+let stripBusy = false;
+async function stripTags(test) {
+  if (stripBusy) return; stripBusy = true;
+  const st = { started: new Date().toISOString(), calls: 0, forms: 0, failed: 0, left: 0, done: false, error: "" };
+  const save = () => store.merge("config", "strip", st).catch(() => {});
+  try {
+    const docs = (await store.list("calls")).filter(r => (Array.isArray(r.data.tags) ? r.data.tags : []).some(t => DROP_TAGS.includes(String(t).toLowerCase())));
+    st.left = docs.length; await save();
+    for (const r of test ? docs.slice(0, 1) : docs) {
+      const keep = r.data.tags.filter(t => !DROP_TAGS.includes(String(t).toLowerCase())), form = r.data.direction === "form";
+      try {
+        const res = await callrailPut(form ? `form_submissions/${encodeURIComponent(r.id)}.json` : `calls/${encodeURIComponent(r.id)}.json`, { tags: keep, append_tags: false });
+        const now = tagNames(res);
+        if (now.some(t => DROP_TAGS.includes(t.toLowerCase()))) { st.failed++; st.error = "CallRail kept the tag on " + r.id; }
+        else { await store.merge("calls", r.id, { tags: now }); form ? st.forms++ : st.calls++; }
+      } catch (e) { st.failed++; st.error = String(e.detail || e.code || e.message || e).slice(0, 300); if (e.code === "rate_limited") break; }
+      st.left--; if ((st.calls + st.forms + st.failed) % 20 === 0) await save();
+      await new Promise(x => setTimeout(x, 400));
+    }
+    st.done = !test;
+  } catch (e) { st.error = String(e.message || e); } finally { st.finished = new Date().toISOString(); await save(); stripBusy = false; }
+}
+app.post("/api/admin/strip-tags", auth, need("owner"), (req, res) => { const test = !!(req.body && req.body.test); res.json({ ok: true, test }); stripTags(test); });
+
 const HOOK = (process.env.WEBHOOK_TOKEN || crypto.createHash("sha256").update("hook:" + SECRET).digest("hex").slice(0, 32));
 app.post("/hooks/callrail/:token", (req, res) => { if (req.params.token !== HOOK) return res.status(404).end(); res.json({ ok: true }); setTimeout(() => liveSync(2), 3000); });
 app.get("/api/webhook", auth, need("owner"), (req, res) => res.json({ url: `${req.protocol}://${req.get("host")}/hooks/callrail/${HOOK}` }));

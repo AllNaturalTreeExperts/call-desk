@@ -276,7 +276,7 @@ const isMissed=c=>MISSED.includes(c.rep);
 const DATA_START=new Date("2026-11-22T00:00:00-05:00").getTime(),GIVE=/giveaway|sweepstakes/i;
 const isGive=c=>c.direction==="form"&&c.campaign==="giveaway";
 const isConv=c=>!isMissed(c)&&!NOCONV.includes(c.service)&&(+c.duration||0)>=(c.direction==="outbound"?45:20);
-const T_BOOK=["appointment set"],T_NOT=["unqualified lead","spam block","current customer","existing customer","job inquiry","invalid number","invalid  number","no answer","schedule booked","schedule requested"],T_QUAL=["in progress","opportunity"];
+const T_BOOK=["appointment set"],T_NOT=["unqualified lead","spam block","current customer","existing customer","job inquiry","invalid number","invalid  number","no answer"],T_QUAL=["in progress","opportunity"];
 /* The result of a record comes from the CSR's CallRail tag only. A Manager review change overrides the tag. */
 function tagState(c){
   const t=(Array.isArray(c.tags)?c.tags:[]).map(x=>String(x).toLowerCase());

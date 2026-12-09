@@ -307,7 +307,7 @@ function buildLeads(){
     /* Credit (agreed Dec 9): every rep who had a real conversation with this person counts the lead in their total; only the rep who set the appointment counts it as booked.
        Who set it: the rep on the tagged call if that call was a real conversation, otherwise the last rep who had a real conversation with them, otherwise the first rep who called them back. */
     const talked=cs.filter(c=>realRep(c)&&!isMissed(c)),talkers=[...new Set(talked.map(c=>normRep(repOf(c))))];
-    const booker=booked0?normRep(repOf(isConv(r)&&!vm&&realRep(r)?r:talked.length?talked[talked.length-1]:named||r)):"";
+    const bsrc=isConv(r)&&!vm&&realRep(r)?r:talked.length?talked[talked.length-1]:named&&realRep(named)?named:null,booker=booked0&&bsrc?normRep(repOf(bsrc)):"";
     /* Callback effort, for forms, voicemails and missed calls: who called them back, who reached them, and how fast the first call went out. */
     const cb=isForm||vm?{callers:[...new Set(tries.map(c=>normRep(repOf(c))))],reachedBy:[...new Set(talked.filter(c=>c.direction==="outbound").map(c=>normRep(repOf(c))))],reached:talked.length>0,first:tries.length?Math.round((T(tries[0])-t0)/60000):null,junk:(r.tags||[]).some(t=>/spam|invalid/i.test(t))}:null;
     cs.forEach(c=>(c.coaching||[]).forEach(x=>{if(coaching.length<4)coaching.push(x)}));
@@ -349,7 +349,7 @@ function winLeads(w0){const w=w0||windowOf(S.range),out=[],by={};
   // An abandoned call is never a lead on its own, but if the CSR put Appointment Set on it, that tag still counts for the same caller's real call.
   const abBooked=new Set(allCalls().filter(c=>isAband(c)&&!IGNORE.includes(c.phone)&&inWin(c,w)&&tagState(c)==="booked").map(c=>digits(c.phone)));
   (S.lv||[]).forEach(c=>{if(!inWin(c,w))return;const d=digits(c.phone);if(c.kind!=="call"||d.length!==10){out.push(c);return}(by[d]=by[d]||[]).push(c)});
-  Object.keys(by).forEach(d=>{const a=by[d],pick=a.find(c=>c.booked)||a.find(c=>!c.untagged)||a[0],fix=!pick.booked&&abBooked.has(d)?{booked:true,mql:true,untagged:false,note:"Appointment Set was tagged on this caller's abandoned call."}:{};const tk=[...new Set(a.flatMap(c=>c.talkers||[]))],bk=pick.booker||(fix.booked?(tk[tk.length-1]||pick.rep):"");out.push(Object.assign({},pick,fix,{ids:a.map(c=>c.id),nCalls:a.length,talkers:tk,booker:bk}))});
+  Object.keys(by).forEach(d=>{const a=by[d],pick=a.find(c=>c.booked)||a.find(c=>!c.untagged)||a[0],fix=!pick.booked&&abBooked.has(d)?{booked:true,mql:true,untagged:false,note:"Appointment Set was tagged on this caller's abandoned call."}:{};const tk=[...new Set(a.flatMap(c=>c.talkers||[]))],bk=pick.booker||(fix.booked?(tk[tk.length-1]||""):"");out.push(Object.assign({},pick,fix,{ids:a.map(c=>c.id),nCalls:a.length,talkers:tk,booker:bk}))});
   return out.sort((a,b)=>new Date(b.ts)-new Date(a.ts))}
 /* Which reps a lead counts for: everyone who had a real conversation with the person, plus whoever set the appointment. */
 const repsOf=c=>{const r=[...(c.talkers||[])];if(c.booked&&c.booker&&!r.includes(c.booker))r.push(c.booker);return r};
@@ -368,7 +368,7 @@ function effort(list){const by={},firsts=[];let n=0,reached=0;
   firsts.sort((a,b)=>a-b);return{by,n,reached,med:firsts.length?firsts[Math.floor((firsts.length-1)/2)]:null}}
 const durTxt=m=>m<60?m+" min":m<1440?(Math.round(m/6)/10)+" hours":(Math.round(m/144)/10)+" days";
 function repRows(list){const by={};list.forEach(c=>{const rs=c.talkers?repsOf(c):[c.rep||"Unassigned"];
-    if(!rs.length)(by["Not reached yet"]=by["Not reached yet"]||[]).push(Object.assign({},c,{rep:"Not reached yet"}));
+    if(!rs.length){const k=c.talkers&&c.booked?"Unassigned":"Not reached yet";(by[k]=by[k]||[]).push(Object.assign({},c,{rep:k}))}
     else rs.forEach(rep=>(by[rep]=by[rep]||[]).push(c.talkers?forRep(c,rep):c))});
   return Object.keys(by).map(rep=>{const st=stats(by[rep]);const cc={},oo={};
     by[rep].forEach(c=>{(c.coaching||[]).forEach(k=>cc[k.category]=(cc[k.category]||0)+1);if(c.mql&&!c.booked&&c.objection)oo[c.objection]=(oo[c.objection]||0)+1});

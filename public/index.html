@@ -348,27 +348,29 @@ const kindOf=c=>c.kind||"call";
 const repOf=c=>c.agent&&c.agent!=="none"?c.agent:c.rep;
 const isAband=c=>c.direction==="inbound"&&c.disp==="abandoned";
 const campOk=c=>S.camp==="all"||kindOf(c)===S.camp;
-/* ---------- which office a lead belongs to ----------
-   1. The customer's ZIP code (forms), by the nearest office: Charlottesville for Central, Northern and Eastern Virginia; Christiansburg for Roanoke, the New River Valley and Southwest Virginia.
-   2. The ad campaign or page wording on a form, or the name of the tracking number a call came in on ("C'ville", "Charlottesville", "Central VA" or "C'burg", "Christiansburg", "SWVA", "Roanoke"). Outbound caller ID numbers don't count, since every callback comes in on them.
-   3. Another record from the same phone number that has a ZIP or campaign (usually their form).
-   4. The caller's area code: 434, 804, 757, 703, 571 = Charlottesville; 540, 276 = Christiansburg.
-   Anything else has no location and shows only under All locations. */
+/* ---------- which office serves the job ----------
+   1. A manager's Location choice on the call.
+   2. The customer's ZIP code (forms), by the nearer office: Charlottesville for Central, Northern and Eastern Virginia; Christiansburg for Roanoke, the New River Valley, Southwest Virginia, NC and WV.
+   3. The ad campaign, UTM or landing page on the form or the caller's web visit ("C'ville", "Charlottesville", "Central VA" or "C'burg", "Christiansburg", "SWVA", "Roanoke").
+   4. The name of the tracking number the call came in on (Google Business, Local Services, signs). Outbound caller ID numbers don't count, since every callback comes in on them.
+   5. The address or town the customer gave on the call, read from the recording.
+   6. Any other call or form from the same phone number that has one of the above.
+   Otherwise the location is unknown and the lead shows only under All Locations. Area codes are not used. */
 const LOCS=["Christiansburg","Charlottesville"];
 const ZIP_CV=/^(20[0-9]|21[0-9]|22[0-9]|23[0-9]|244|245)/,ZIP_CB=/^(24[0-36-9]|25|26|27|28)/;
 const RX_CV=/c['’]?ville|charlottesville|central\s*va/i,RX_CB=/c['’]?burg|christiansburg|swva|roanoke|blacksburg|radford|salem/i;
-function locOf(c){const own=locOwn(c,true);if(own)return own;const d=digits(c.phone),b=d.length===10?phoneLocs().get(d):"";return b||locOwn(c)}
-/* A call with nothing to go on takes the location of another record from the same phone number (usually their form). */
-let _pl=null,_pln=-1;function phoneLocs(){const a=allCalls();if(_pl&&_pln===a.length)return _pl;_pl=new Map();_pln=a.length;
-  a.forEach(c=>{if(c.direction==="outbound")return;const d=digits(c.phone);if(d.length!==10||_pl.has(d))return;const l=locOwn(c,true);if(l)_pl.set(d,l)});return _pl}
-function locOwn(c,strong){
-  if(c.locFix)return c.locFix;
-  const z=String(c.zip||"");if(z.length===5){if(ZIP_CB.test(z))return "Christiansburg";if(ZIP_CV.test(z))return "Charlottesville"}
-  const t=c.direction==="form"||c.isForm?String(c.mkt||""):(/outbound/i.test(c.trk||"")?"":String(c.trk||""));
-  const cv=RX_CV.test(t),cb=RX_CB.test(t);if(cv&&!cb)return "Charlottesville";if(cb&&!cv)return "Christiansburg";
-  if(strong)return "";
-  const a=digits(c.phone).slice(0,3);if(["434","804","757","703","571"].includes(a))return "Charlottesville";if(["540","276"].includes(a))return "Christiansburg";
-  return ""}
+const word=t=>{t=String(t||"");const cv=RX_CV.test(t),cb=RX_CB.test(t);return cv&&!cb?"Charlottesville":cb&&!cv?"Christiansburg":""};
+function locWhy(c){
+  if(LOCS.includes(c.locFix))return[c.locFix,"set by a manager"];
+  const z=String(c.zip||"");if(z.length===5){if(ZIP_CB.test(z))return["Christiansburg","ZIP "+z];if(ZIP_CV.test(z))return["Charlottesville","ZIP "+z]}
+  let w=word(c.mkt);if(w)return[w,"ad campaign or landing page"];
+  w=/outbound/i.test(c.trk||"")?"":word(c.trk);if(w)return[w,"tracking number "+c.trk];
+  if(LOCS.includes(c.aloc))return[c.aloc,"from the call"+(c.aplace?": "+c.aplace:"")];
+  return["",""]}
+let _pl=null,_pln=-1;function phoneLocs(){const a=allCalls();if(_pl&&_pln===a.length+":"+(S.dataVer||0))return _pl;_pl=new Map();_pln=a.length+":"+(S.dataVer||0);
+  a.forEach(c=>{const d=digits(c.phone);if(d.length!==10||_pl.has(d))return;const l=locWhy(c);if(l[0])_pl.set(d,[l[0],"their other "+(c.direction==="form"?"form":"call")+" ("+l[1]+")"])});return _pl}
+function locInfo(c){const own=locWhy(c);if(own[0])return own;const d=digits(c.phone),b=d.length===10&&phoneLocs().get(d);return b||["",""]}
+const locOf=c=>locInfo(c)[0];
 const locOk=c=>!S.loc||locOf(c)===S.loc;
 /* One row per caller: inside the dates picked, every inbound call from the same phone number is one lead.
    Appointment Set on any of their calls wins; otherwise the newest call that has a tag decides; no tag at all = not dispositioned (not counted). */
@@ -575,6 +577,7 @@ function viewCalls(){
 function detailHtml(c){
   const st=c.mql?(c.booked?"booked":"unbooked"):"none";const tr=S.transcripts[c.id];
   return `<div class="detail">${c.rec?`<div><a class="btn listen" href="${esc(c.rec)}" target="_blank" rel="noopener">▶ Listen to this call in CallRail</a></div>`:""}<div>${esc(c.summary||"")}</div>${c.quality&&QUAL[c.quality]?`<div><b>Call quality:</b> ${QUAL[c.quality]}${c.quality_why?". "+esc(c.quality_why):""}</div>`:""}
+  ${(()=>{const L=locInfo(c);return `<div><b>Location:</b> ${S.canEdit===true&&!c.example?`<select data-ch="locset" data-id="${esc(c.id)}" aria-label="Which office serves this job"><option value=""${L[0]?"":" selected"}>Unknown</option>${LOCS.map(n=>`<option${L[0]===n?" selected":""}>${n}</option>`).join("")}</select>`:esc(L[0]||"Unknown")} <span class="sub">${esc(L[1]||"nothing in the form, ad, tracking number or call says where the job is")}</span></div>`})()}
   ${c.booked&&c.booker?`<div><b>Booked by:</b> ${S.canEdit===true&&!c.example&&repsOf(c).length>1?`<select data-ch="bookby" data-id="${esc(c.id)}" aria-label="Who set the appointment">${repsOf(c).map(n=>`<option${c.booker===n?" selected":""}>${esc(n)}</option>`).join("")}</select>`:esc(c.booker)} <span class="sub">${c.bookSrc==="manager"?"set by a manager":c.bookSrc==="recording"?"from the recordings":repsOf(c).length>1?"from the tagged call or the last conversation":""}</span></div>`:""}
   ${c.mql&&!c.booked?`<div><b>Why it didn't book:</b> ${esc(c.objection||"Other")}. ${esc(c.reason||"")}</div>`:""}
   ${c.coaching&&c.coaching.length?`<div><b>Coaching points</b><ul class="tight">${c.coaching.map(k=>`<li><b>${esc(k.category)}:</b> ${esc(k.note)}</li>`).join("")}</ul></div>`:""}
@@ -717,6 +720,7 @@ document.addEventListener("change",e=>{
   else if(ch==="objset"){upd(id,{objection:el.value,objFixed:true,why2:2}).then(()=>{toast("Reason changed. Future calls will be judged the same way.");render()}).catch(()=>toast("Not saved. You need edit access."))}
   else if(ch==="follow")setFu(id,{status:el.value});
   else if(ch==="e-rep")leadIds(id).forEach(i=>patch(i,{rep:el.value}));
+  else if(ch==="locset")leadIds(id).forEach(i=>patch(i,{locFix:el.value||"none"}));
   else if(ch==="bookby")leadIds(id).forEach(i=>patch(i,{bookerFix:el.value}));
   else if(ch==="e-obj")leadIds(id).forEach(i=>patch(i,{objection:el.value}));
   else if(ch==="e-grade")patch(id,{grade:el.value||null},true);
@@ -993,7 +997,7 @@ function maybeAuto(){
 }
 /* ---------- data ---------- */
 const toCall=d=>Object.assign({},d.data(),{id:d.id});
-function rebuild(){S.dbCalls=Array.from(S.map.values()).sort((x,y)=>Date.parse(y.ts)-Date.parse(x.ts))}
+function rebuild(){S.dataVer=(S.dataVer||0)+1;S.dbCalls=Array.from(S.map.values()).sort((x,y)=>Date.parse(y.ts)-Date.parse(x.ts))}
 async function loadOlder(before,pages){
   try{const s=await S.db.collection("calls").where("ts","<=",before).orderBy("ts","desc").limit(1000).get();let added=0;
     s.docs.forEach(d=>{if(!S.map.has(d.id))added++;S.map.set(d.id,toCall(d))});rebuild();dataChanged();

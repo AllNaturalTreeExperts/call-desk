@@ -218,7 +218,7 @@ function formLoc(f) {
 const callLoc = c => {
   const path = u => { try { return new URL(String(u || "")).pathname; } catch (_) { return ""; } }, trk = String(c.source_name || "").slice(0, 80);
   const utm = String(c.utm_campaign || ""), mkt = [c.campaign, utm && utm !== trk && !/^\d+$/.test(utm) ? utm : "", path(c.landing_page_url)].filter(Boolean).join(" | ").slice(0, 300);
-  return { trk, mkt, city: [c.customer_city, c.customer_state].filter(Boolean).join(", ").slice(0, 60) };
+  return { trk, tnum: String(c.tracking_phone_number || ""), mkt, city: [c.customer_city, c.customer_state].filter(Boolean).join(", ").slice(0, 60) };
 };
 function formDoc(f) {
   const fd = f.form_data && typeof f.form_data === "object" ? f.form_data : {}, pick = re => { for (const k in fd) if (re.test(k) && typeof fd[k] === "string" && fd[k].length < 400) return fd[k]; return ""; };
@@ -257,7 +257,7 @@ async function liveSync(days) {
         const agent = await agentName(c.agent_email);
         if (!d) { if (Date.now() - new Date(c.start_time).getTime() < 90000) continue;   // let a call that has only just started finish first
           await store.set("calls", c.id, Object.assign(baseDoc(c), { tags, disp }, rec ? { rec } : {}, agent ? { agent } : {}, callLoc(c))); added++; }
-        else { const up = {}; if (tags.join("|") !== (Array.isArray(d.tags) ? d.tags.slice().sort() : []).join("|")) up.tags = tags; if (disp && disp !== d.disp) up.disp = disp; if (rec && rec !== d.rec) up.rec = rec; if (agent && agent !== d.agent) up.agent = agent; if (d.trk === undefined || d.mkt === undefined) Object.assign(up, callLoc(c));
+        else { const up = {}; if (tags.join("|") !== (Array.isArray(d.tags) ? d.tags.slice().sort() : []).join("|")) up.tags = tags; if (disp && disp !== d.disp) up.disp = disp; if (rec && rec !== d.rec) up.rec = rec; if (agent && agent !== d.agent) up.agent = agent; if (d.trk === undefined || d.mkt === undefined || d.tnum === undefined) Object.assign(up, callLoc(c));
           if (Object.keys(up).length) { await store.merge("calls", c.id, up); changed++; } }
       }
     }

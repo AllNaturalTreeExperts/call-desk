@@ -206,7 +206,7 @@ const TITLES={dashboard:"Dashboard",calls:"Calls",reps:"Performance","not-booked
 
 const DEFAULT_REPS=["June","Paige"];
 const S={db:null,sample:null,loading:true,slow:false,dbCalls:[],older:[],mem:[],cfg:{target:90,reps:DEFAULT_REPS,rules:DEFAULT_RULES,booked:DEFAULT_BOOKED,good:DEFAULT_GOOD,script:""},map:new Map(),fu:{},outIdx:{},canEdit:null,mcp:null,camp:"call",from:"",to:"",sync:{running:false,msg:""},syncInfo:null,autoDone:false,
-  range:30,rep:"",openId:null,transcripts:{},nbFilter:"open",draft:{text:"",rep:"",when:"",phone:""},queue:[],running:false,cfgDraft:null,confirmDel:null};
+  range:14,rep:"",openId:null,transcripts:{},nbFilter:"open",draft:{text:"",rep:"",when:"",phone:""},queue:[],running:false,cfgDraft:null,confirmDel:null};
 
 const $=s=>document.querySelector(s);
 const esc=v=>String(v==null?"":v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -385,7 +385,7 @@ function repRows(list){const by={};list.forEach(c=>{const rs=c.talkers?repsOf(c)
 /* ---------- views ---------- */
 function filtersHtml(){return ""}
 function heroFilters(){
-  const r=[["today","Today"],["yesterday","Yesterday"],[7,"Past 7 Days"],[30,"Past 30 Days"],[90,"Past 90 Days"],[0,"All Time"],["custom","Custom Dates"]];
+  const r=[["today","Today"],["yesterday","Yesterday"],[7,"Past 7 Days"],[14,"Past 14 Days"],[30,"Past 30 Days"],[90,"Past 90 Days"],[0,"All Time"],["custom","Custom Dates"]];
   return `<div class="hfil"><span class="fi">${IC.date}<select id="f-range" data-ch="range" aria-label="Dates">${r.map(x=>`<option value="${x[0]}"${S.range==x[0]?" selected":""}>${x[1]}</option>`).join("")}</select></span>
   ${S.range==="custom"?`<span class="fi"><label class="sub" for="f-from">From</label><input type="date" id="f-from" data-ch="from" value="${esc(S.from)}"><label class="sub" for="f-to">To</label><input type="date" id="f-to" data-ch="to" value="${esc(S.to)}"><button data-act="apply-dates">Apply</button></span>`:""}
   <span class="fi">${IC.user}<select id="f-rep" data-ch="rep" aria-label="Rep"><option value="">All Reps</option>${roster().map(n=>`<option${S.rep===n?" selected":""}>${esc(n)}</option>`).join("")}</select></span>

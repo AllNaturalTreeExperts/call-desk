@@ -203,6 +203,17 @@ function baseDoc(c) {
   if (needsTranscript(c)) { d.pending = true; d.service = "Waiting to be read"; d.summary = "This call is counted from its CallRail tag. The recording has not been read for coaching yet."; }
   return d;
 }
+/* What the page needs to place a lead at an office: the customer's ZIP and the ad campaign / page wording for forms; the tracking number's name and caller ID city for calls. */
+const zipOf = t => { const m = String(t || "").match(/\b(\d{5})(?:-\d{4})?\b/); return m ? m[1] : ""; };
+function formLoc(f) {
+  const fd = f.form_data && typeof f.form_data === "object" ? f.form_data : {};
+  let zip = ""; for (const k in fd) if (/zip|postal/i.test(k)) { zip = zipOf(fd[k]); if (zip) break; }
+  if (!zip) for (const k in fd) if (/location|address/i.test(k)) { zip = zipOf(fd[k]); if (zip) break; }
+  const strip = u => { try { const x = new URL(String(u || "").replace(/&amp;/g, "&")); return x.pathname + " " + [...x.searchParams].filter(([k]) => /utm_(campaign|term)/.test(k)).map(([, v]) => v).join(" "); } catch (_) { return ""; } };
+  const mkt = [f.campaign, f.utm_campaign, fd.campaign, fd.ad, fd.input_12, fd.input_15, fd.input_16, strip(f.form_url), strip(f.landing_page_url)].filter(v => typeof v === "string" && v).join(" | ").slice(0, 400);
+  return { zip, mkt };
+}
+const callLoc = c => ({ trk: String(c.source_name || "").slice(0, 80), city: [c.customer_city, c.customer_state].filter(Boolean).join(", ").slice(0, 60) });
 function formDoc(f) {
   const fd = f.form_data && typeof f.form_data === "object" ? f.form_data : {}, pick = re => { for (const k in fd) if (re.test(k) && typeof fd[k] === "string" && fd[k].length < 400) return fd[k]; return ""; };
   const give = /giveaway/i.test(String(f.form_url || "") + " " + Object.values(fd).filter(v => typeof v === "string" && v.length < 200).join(" "));
@@ -235,19 +246,20 @@ async function liveSync(days) {
     const start = new Date(Date.now() - days * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
     const have = new Map((await store.list("calls")).map(r => [r.id, r.data]));
     for (const dir of ["inbound", "outbound"]) {
-      for (const c of await allPages("list_calls", "calls", { start_date: start, time_zone: "America/New_York", direction: dir, fields: "source,tags,call_disposition,agent_email" })) {
+      for (const c of await allPages("list_calls", "calls", { start_date: start, time_zone: "America/New_York", direction: dir, fields: "source,source_name,tags,call_disposition,agent_email" })) {
         if (!c.id) continue; const d = have.get(c.id), tags = tagNames(c), disp = String(c.call_disposition || "").toLowerCase(), rec = c.recording_player ? String(c.recording_player) : "";
         const agent = await agentName(c.agent_email);
         if (!d) { if (Date.now() - new Date(c.start_time).getTime() < 90000) continue;   // let a call that has only just started finish first
-          await store.set("calls", c.id, Object.assign(baseDoc(c), { tags, disp }, rec ? { rec } : {}, agent ? { agent } : {})); added++; }
-        else { const up = {}; if (tags.join("|") !== (Array.isArray(d.tags) ? d.tags.slice().sort() : []).join("|")) up.tags = tags; if (disp && disp !== d.disp) up.disp = disp; if (rec && rec !== d.rec) up.rec = rec; if (agent && agent !== d.agent) up.agent = agent;
+          await store.set("calls", c.id, Object.assign(baseDoc(c), { tags, disp }, rec ? { rec } : {}, agent ? { agent } : {}, callLoc(c))); added++; }
+        else { const up = {}; if (tags.join("|") !== (Array.isArray(d.tags) ? d.tags.slice().sort() : []).join("|")) up.tags = tags; if (disp && disp !== d.disp) up.disp = disp; if (rec && rec !== d.rec) up.rec = rec; if (agent && agent !== d.agent) up.agent = agent; if (d.trk === undefined) Object.assign(up, callLoc(c));
           if (Object.keys(up).length) { await store.merge("calls", c.id, up); changed++; } }
       }
     }
-    for (const f of await allPages("list_form_submissions", "form_submissions", { start_date: start, time_zone: "America/New_York", fields: "tags" })) {
+    for (const f of await allPages("list_form_submissions", "form_submissions", { start_date: start, time_zone: "America/New_York", fields: "tags,utm_campaign" })) {
       if (!f.id) continue; const d = have.get(f.id), tags = tagNames(f);
-      if (!d) { await store.set("calls", f.id, Object.assign(formDoc(f), { tags })); added++; }
-      else if (tags.join("|") !== (Array.isArray(d.tags) ? d.tags.slice().sort() : []).join("|")) { await store.merge("calls", f.id, { tags }); changed++; }
+      if (!d) { await store.set("calls", f.id, Object.assign(formDoc(f), { tags }, formLoc(f))); added++; }
+      else { const up = {}; if (tags.join("|") !== (Array.isArray(d.tags) ? d.tags.slice().sort() : []).join("|")) up.tags = tags; if (d.mkt === undefined) Object.assign(up, formLoc(f));
+        if (Object.keys(up).length) { await store.merge("calls", f.id, up); changed++; } }
     }
     await store.merge("config", "live", { at: new Date().toISOString(), ok: true, added, changed, error: "" });
     setTimeout(readWhy, 1000); setTimeout(readWhoBooked, 20000);

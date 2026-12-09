@@ -351,16 +351,22 @@ const campOk=c=>S.camp==="all"||kindOf(c)===S.camp;
 /* ---------- which office a lead belongs to ----------
    1. The customer's ZIP code (forms), by the nearest office: Charlottesville for Central, Northern and Eastern Virginia; Christiansburg for Roanoke, the New River Valley and Southwest Virginia.
    2. The ad campaign or page wording on a form, or the name of the tracking number a call came in on ("C'ville", "Charlottesville", "Central VA" or "C'burg", "Christiansburg", "SWVA", "Roanoke"). Outbound caller ID numbers don't count, since every callback comes in on them.
-   3. The caller's area code: 434, 804, 757, 703, 571 = Charlottesville; 540, 276 = Christiansburg.
+   3. Another record from the same phone number that has a ZIP or campaign (usually their form).
+   4. The caller's area code: 434, 804, 757, 703, 571 = Charlottesville; 540, 276 = Christiansburg.
    Anything else has no location and shows only under All locations. */
 const LOCS=["Christiansburg","Charlottesville"];
 const ZIP_CV=/^(20[0-9]|21[0-9]|22[0-9]|23[0-9]|244|245)/,ZIP_CB=/^(24[0-36-9]|25|26|27|28)/;
 const RX_CV=/c['’]?ville|charlottesville|central\s*va/i,RX_CB=/c['’]?burg|christiansburg|swva|roanoke|blacksburg|radford|salem/i;
-function locOf(c){
+function locOf(c){const own=locOwn(c);if(own)return own;const d=digits(c.phone);return d.length===10?(phoneLocs().get(d)||""):""}
+/* A call with nothing to go on takes the location of another record from the same phone number (usually their form). */
+let _pl=null,_pln=-1;function phoneLocs(){const a=allCalls();if(_pl&&_pln===a.length)return _pl;_pl=new Map();_pln=a.length;
+  a.forEach(c=>{if(c.direction==="outbound")return;const d=digits(c.phone);if(d.length!==10||_pl.has(d))return;const l=locOwn(c,true);if(l)_pl.set(d,l)});return _pl}
+function locOwn(c,strong){
   if(c.locFix)return c.locFix;
   const z=String(c.zip||"");if(z.length===5){if(ZIP_CB.test(z))return "Christiansburg";if(ZIP_CV.test(z))return "Charlottesville"}
-  const t=c.direction==="form"?String(c.mkt||""):(/outbound/i.test(c.trk||"")?"":String(c.trk||""));
+  const t=c.direction==="form"||c.isForm?String(c.mkt||""):(/outbound/i.test(c.trk||"")?"":String(c.trk||""));
   const cv=RX_CV.test(t),cb=RX_CB.test(t);if(cv&&!cb)return "Charlottesville";if(cb&&!cv)return "Christiansburg";
+  if(strong)return "";
   const a=digits(c.phone).slice(0,3);if(["434","804","757","703","571"].includes(a))return "Charlottesville";if(["540","276"].includes(a))return "Christiansburg";
   return ""}
 const locOk=c=>!S.loc||locOf(c)===S.loc;

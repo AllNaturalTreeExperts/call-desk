@@ -101,9 +101,12 @@ app.post("/api/password", auth, wrap(async (req, res) => {
 }));
 
 /* ---------- people (account owner only) ---------- */
-app.get("/api/users", auth, need("owner"), wrap(async (req, res) => res.json(await store.users())));
-app.post("/api/users", auth, need("owner"), wrap(async (req, res) => {
+app.get("/api/users", auth, need("manager"), wrap(async (req, res) => res.json(await store.users())));
+/* People: owners manage everyone. Managers can add, remove and reset passwords for CSRs and managers, but can't create an owner or touch an owner's account. */
+const ownerOnly = (req, role) => { if (req.user.role !== "owner" && role === "owner") throw fail(403, "owner_only", "Only an owner can add or change an owner."); };
+app.post("/api/users", auth, need("manager"), wrap(async (req, res) => {
   const email = String(req.body.email || "").trim().toLowerCase(), role = String(req.body.role || "csr"), pw = String(req.body.password || "");
+  ownerOnly(req, role);
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw fail(400, "bad_email", "Enter a full email address.");
   if (!RANK[role]) throw fail(400, "bad_role", "Pick CSR, manager or owner.");
   if (pw && pw.length < 10) throw fail(400, "weak", "Use at least 10 characters for the password.");
@@ -111,15 +114,19 @@ app.post("/api/users", auth, need("owner"), wrap(async (req, res) => {
   const id = await store.addUser({ email, name: String(req.body.name || "").slice(0, 80), role, pass_hash: pw ? await bcrypt.hash(pw, 11) : null });
   res.json({ id });
 }));
-app.patch("/api/users/:id", auth, need("owner"), wrap(async (req, res) => {
-  const id = +req.params.id, role = req.body.role, pw = req.body.password;
+app.patch("/api/users/:id", auth, need("manager"), wrap(async (req, res) => {
+  const id = +req.params.id, role = req.body.role, pw = req.body.password, target = await store.userById(id);
+  if (!target) throw fail(404, "not_found", "That person isn't on the list.");
+  ownerOnly(req, target.role); ownerOnly(req, role);
   if (role != null && !RANK[role]) throw fail(400, "bad_role", "Pick CSR, manager or owner.");
   if (pw != null && String(pw).length < 10) throw fail(400, "weak", "Use at least 10 characters for the password.");
   if (role && role !== "owner" && id === req.user.id) throw fail(400, "self", "You can't remove your own owner role.");
   await store.setUser(id, { name: req.body.name, role, pass_hash: pw ? await bcrypt.hash(String(pw), 11) : null }); res.json({ ok: true });
 }));
-app.delete("/api/users/:id", auth, need("owner"), wrap(async (req, res) => {
-  if (+req.params.id === req.user.id) throw fail(400, "self", "You can't remove yourself."); await store.delUser(+req.params.id); res.json({ ok: true });
+app.delete("/api/users/:id", auth, need("manager"), wrap(async (req, res) => {
+  if (+req.params.id === req.user.id) throw fail(400, "self", "You can't remove yourself.");
+  const target = await store.userById(+req.params.id); if (!target) throw fail(404, "not_found", "That person isn't on the list.");
+  ownerOnly(req, target.role); await store.delUser(+req.params.id); res.json({ ok: true });
 }));
 
 /* ---------- documents ---------- */

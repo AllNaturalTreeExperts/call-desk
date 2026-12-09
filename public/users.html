@@ -9,10 +9,10 @@
   <h1>People</h1>
   <div class="card" style="margin-bottom:18px">
     <h2>Who can sign in</h2>
-    <p class="sub"><b>CSR:</b> sees the dashboard, calls and coaching, and logs follow-ups. <b>Manager:</b> everything a CSR can, plus sync from CallRail, change reasons and edit Setup. <b>Owner:</b> everything, plus this page.</p>
+    <p class="sub"><b>CSR:</b> sees the dashboard, calls and coaching, and logs follow-ups. <b>Manager:</b> everything a CSR can, plus sync from CallRail, change reasons, edit Setup, and add or remove CSRs and managers on this page. <b>Owner:</b> everything, including adding or changing owners and the CallRail connection.</p>
     <div id="list"></div><div class="msg" id="msg" role="alert"></div>
   </div>
-  <div class="card" style="margin-bottom:18px">
+  <div class="card" id="hookcard" style="margin-bottom:18px" hidden>
     <h2>Instant updates from CallRail</h2>
     <p class="sub">The Call Desk checks CallRail every 2 minutes by itself. To make a new call, form or tag change show up within seconds, add this address in CallRail under Settings, Integrations, Webhooks, in the Post-call, Call modified and Form submission boxes. Treat it like a password.</p>
     <input id="hook" readonly aria-label="Webhook address" onclick="this.select()">
@@ -35,14 +35,16 @@ const api=async(m,u,b)=>{const r=await fetch(u,{method:m,headers:b?{"content-typ
 const msg=(t,ok)=>{const m=$("#msg");m.textContent=t||"";m.className="msg"+(ok?" ok":"")};
 let me=null;
 async function load(){
-  me=await api("GET","/api/me");if(me.role!=="owner"){location.href="/";return}
-  const us=await api("GET","/api/users");
-  api("GET","/api/webhook").then(j=>{$("#hook").value=j.url}).catch(()=>{});
+  me=await api("GET","/api/me");if(me.role!=="owner"&&me.role!=="manager"){location.href="/";return}
+  const own=me.role==="owner",us=await api("GET","/api/users");
+  $("#hookcard").hidden=!own;$("#role").querySelector('option[value="owner"]').hidden=!own;
+  if(own)api("GET","/api/webhook").then(j=>{$("#hook").value=j.url}).catch(()=>{});
+  const locked=u=>u.id===me.id||(!own&&u.role==="owner");
   $("#list").innerHTML=`<table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Password</th><th></th></tr></thead><tbody>${us.map(u=>`<tr>
     <td>${esc(u.name)}</td><td>${esc(u.email)}</td>
-    <td><select data-role="${u.id}" aria-label="Role for ${esc(u.name)}"${u.id===me.id?" disabled":""}>${["csr","manager","owner"].map(r=>`<option value="${r}"${u.role===r?" selected":""}>${r==="csr"?"CSR":r[0].toUpperCase()+r.slice(1)}</option>`).join("")}</select></td>
-    <td><button data-pw="${u.id}">${u.has_password?"Reset":"Set"} password</button></td>
-    <td>${u.id===me.id?'<span class="sub">You</span>':`<button class="danger" data-del="${u.id}" data-name="${esc(u.name||u.email)}">Remove</button>`}</td></tr>`).join("")}</tbody></table>`;
+    <td><select data-role="${u.id}" aria-label="Role for ${esc(u.name)}"${locked(u)?" disabled":""}>${["csr","manager","owner"].filter(r=>own||r!=="owner"||u.role==="owner").map(r=>`<option value="${r}"${u.role===r?" selected":""}>${r==="csr"?"CSR":r[0].toUpperCase()+r.slice(1)}</option>`).join("")}</select></td>
+    <td>${!own&&u.role==="owner"?'<span class="sub">Owner</span>':`<button data-pw="${u.id}">${u.has_password?"Reset":"Set"} password</button>`}</td>
+    <td>${u.id===me.id?'<span class="sub">You</span>':!own&&u.role==="owner"?"":`<button class="danger" data-del="${u.id}" data-name="${esc(u.name||u.email)}">Remove</button>`}</td></tr>`).join("")}</tbody></table>`;
 }
 document.addEventListener("change",async e=>{const id=e.target.dataset.role;if(!id)return;try{await api("PATCH","/api/users/"+id,{role:e.target.value});msg("Role updated.",true)}catch(err){msg(err.message)}load()});
 let armed=null;

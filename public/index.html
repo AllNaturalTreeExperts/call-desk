@@ -303,12 +303,18 @@ function buildLeads(){
     /* Who owns the lead: the rep who answered it, however short the call. A voicemail, missed call or form goes to the first rep who talks to that person afterwards;
        if it is booked and no long callback is on record, the first rep who called them back. */
     let named=!isForm&&!vm&&realRep(r)?r:cs.filter(c=>realRep(c)&&!isMissed(c))[0];
-    const booked0=st==="booked";if(!named&&booked0)named=(obAll[d]||[]).filter(c=>T(c)>t0&&T(c)<=t0+30*864e5)[0];
+    const booked0=st==="booked",span=(isForm?30:7)*864e5,tries=(obAll[d]||[]).filter(c=>T(c)>t0&&T(c)<=t0+span);if(!named&&booked0)named=tries[0];
+    /* Credit (agreed Dec 9): every rep who had a real conversation with this person counts the lead in their total; only the rep who set the appointment counts it as booked.
+       Who set it: the rep on the tagged call if that call was a real conversation, otherwise the last rep who had a real conversation with them, otherwise the first rep who called them back. */
+    const talked=cs.filter(c=>realRep(c)&&!isMissed(c)),talkers=[...new Set(talked.map(c=>normRep(repOf(c))))];
+    const booker=booked0?normRep(repOf(isConv(r)&&!vm&&realRep(r)?r:talked.length?talked[talked.length-1]:named||r)):"";
+    /* Callback effort, for forms, voicemails and missed calls: who called them back, who reached them, and how fast the first call went out. */
+    const cb=isForm||vm?{callers:[...new Set(tries.map(c=>normRep(repOf(c))))],reachedBy:[...new Set(talked.filter(c=>c.direction==="outbound").map(c=>normRep(repOf(c))))],reached:talked.length>0,first:tries.length?Math.round((T(tries[0])-t0)/60000):null,junk:(r.tags||[]).some(t=>/spam|invalid/i.test(t))}:null;
     cs.forEach(c=>(c.coaching||[]).forEach(x=>{if(coaching.length<4)coaching.push(x)}));
     const booked=st==="booked",not=st==="not";
     out.push(Object.assign({},r,{tid:(last||r).id,ids:[r.id],direction:"inbound",isForm,
       mql:!not&&st!=="",booked,untagged:st==="",csr:booked?"Appointment Set":not?(r.tags||[]).filter(x=>T_NOT.includes(String(x).toLowerCase()))[0]||"Unqualified Lead":st==="qual"?"In Progress":"Not dispositioned",
-      rep:named?normRep(repOf(named)):(vm||isForm||!cs.length?"Not reached yet":"Unassigned"),repSrc:named?(named.agent&&named.agent!=="none"?"CallRail":"greeting"):"",rec:(last&&last.rec)||r.rec||"",fix:why?why.fixnote||"":"",ovc:booked?((cs.filter(c=>c.ovc).pop()||{}).ovc||""):"",ovnote:booked?((cs.filter(c=>c.ovc).pop()||{}).ovnote||""):"",kind:isForm?(isGive(r)?"giveaway":"form"):"call",
+      rep:named?normRep(repOf(named)):(vm||isForm||!cs.length?"Not reached yet":"Unassigned"),repSrc:named?(named.agent&&named.agent!=="none"?"CallRail":"greeting"):"",talkers,booker,cb,rec:(last&&last.rec)||r.rec||"",fix:why?why.fixnote||"":"",ovc:booked?((cs.filter(c=>c.ovc).pop()||{}).ovc||""):"",ovnote:booked?((cs.filter(c=>c.ovc).pop()||{}).ovnote||""):"",kind:isForm?(isGive(r)?"giveaway":"form"):"call",
       ttc:isForm&&cs.length?Math.round((T(cs[0])-t0)/60000):null,
       summary:isForm?((r.summary||"")+(last&&last.summary?" Call: "+last.summary:"")):(r.summary||""),
       objection:booked||not?null:(why?canonObj(why.objection):cs.length?"Waiting to be read":isForm?"Form, not called back yet":vm?"Voicemail, not called back yet":shortAns?"Caller hung up or call dropped":"Waiting to be read"),
@@ -343,15 +349,27 @@ function winLeads(w0){const w=w0||windowOf(S.range),out=[],by={};
   // An abandoned call is never a lead on its own, but if the CSR put Appointment Set on it, that tag still counts for the same caller's real call.
   const abBooked=new Set(allCalls().filter(c=>isAband(c)&&!IGNORE.includes(c.phone)&&inWin(c,w)&&tagState(c)==="booked").map(c=>digits(c.phone)));
   (S.lv||[]).forEach(c=>{if(!inWin(c,w))return;const d=digits(c.phone);if(c.kind!=="call"||d.length!==10){out.push(c);return}(by[d]=by[d]||[]).push(c)});
-  Object.keys(by).forEach(d=>{const a=by[d],pick=a.find(c=>c.booked)||a.find(c=>!c.untagged)||a[0],fix=!pick.booked&&abBooked.has(d)?{booked:true,mql:true,untagged:false,note:"Appointment Set was tagged on this caller's abandoned call."}:{};out.push(Object.assign({},pick,fix,{ids:a.map(c=>c.id),nCalls:a.length}))});
+  Object.keys(by).forEach(d=>{const a=by[d],pick=a.find(c=>c.booked)||a.find(c=>!c.untagged)||a[0],fix=!pick.booked&&abBooked.has(d)?{booked:true,mql:true,untagged:false,note:"Appointment Set was tagged on this caller's abandoned call."}:{};const tk=[...new Set(a.flatMap(c=>c.talkers||[]))],bk=pick.booker||(fix.booked?(tk[tk.length-1]||pick.rep):"");out.push(Object.assign({},pick,fix,{ids:a.map(c=>c.id),nCalls:a.length,talkers:tk,booker:bk}))});
   return out.sort((a,b)=>new Date(b.ts)-new Date(a.ts))}
-function filtered(){return winLeads().filter(c=>campOk(c)&&(!S.rep||c.rep===S.rep))}
+/* Which reps a lead counts for: everyone who had a real conversation with the person, plus whoever set the appointment. */
+const repsOf=c=>{const r=[...(c.talkers||[])];if(c.booked&&c.booker&&!r.includes(c.booker))r.push(c.booker);return r};
+const forRep=(c,rep)=>Object.assign({},c,{rep,booked:!!(c.booked&&c.booker===rep)});
+function byRep(list,rep){return list.filter(c=>repsOf(c).includes(rep)).map(c=>forRep(c,rep))}
+function filtered(){const l=winLeads().filter(campOk);return S.rep?byRep(l,S.rep):l}
 function rawCount(){const w=windowOf(S.range);return allCalls().filter(c=>!IGNORE.includes(c.phone)&&c.direction==="inbound"&&!isAband(c)&&inWin(c,w)).length}
 function abandCount(){const w=windowOf(S.range);return allCalls().filter(c=>!IGNORE.includes(c.phone)&&isAband(c)&&inWin(c,w)).length}
 function statusOf(rate){const t=S.cfg.target;if(rate==null)return["plain","","No MQLs yet"];
   if(rate>=t)return["good","✓","On target"];if(rate>=t-10)return["warn","!","Close to target"];return["crit","▼","Below target"]}
 const pill=rate=>{const s=statusOf(rate);return `<span class="pill ${s[0]}">${s[1]?`<span aria-hidden="true">${s[1]}</span>`:""}${s[2]}</span>`};
-function repRows(list){const by={};list.forEach(c=>{(by[c.rep||"Unassigned"]=by[c.rep||"Unassigned"]||[]).push(c)});
+/* Callback effort for forms, voicemails and missed calls (spam and invalid numbers left out). */
+function effort(list){const by={},firsts=[];let n=0,reached=0;
+  list.forEach(c=>{const b=c.cb;if(!b||b.junk)return;n++;if(b.reached)reached++;if(b.first!=null)firsts.push(b.first);
+    b.callers.forEach(r=>{(by[r]=by[r]||{called:0,reached:0}).called++});b.reachedBy.forEach(r=>{(by[r]=by[r]||{called:0,reached:0}).reached++})});
+  firsts.sort((a,b)=>a-b);return{by,n,reached,med:firsts.length?firsts[Math.floor((firsts.length-1)/2)]:null}}
+const durTxt=m=>m<60?m+" min":m<1440?(Math.round(m/6)/10)+" hours":(Math.round(m/144)/10)+" days";
+function repRows(list){const by={};list.forEach(c=>{const rs=c.talkers?repsOf(c):[c.rep||"Unassigned"];
+    if(!rs.length)(by["Not reached yet"]=by["Not reached yet"]||[]).push(Object.assign({},c,{rep:"Not reached yet"}));
+    else rs.forEach(rep=>(by[rep]=by[rep]||[]).push(c.talkers?forRep(c,rep):c))});
   return Object.keys(by).map(rep=>{const st=stats(by[rep]);const cc={},oo={};
     by[rep].forEach(c=>{(c.coaching||[]).forEach(k=>cc[k.category]=(cc[k.category]||0)+1);if(c.mql&&!c.booked&&c.objection)oo[c.objection]=(oo[c.objection]||0)+1});
     const top=o=>Object.entries(o).sort((a,b)=>b[1]-a[1]);
@@ -385,9 +403,11 @@ function viewDashboard(){
   const fixOf={},wonOf={};list.forEach(c=>{if(c.mql&&!c.booked&&c.fix&&!fixOf[c.objection||"Other"])fixOf[c.objection||"Other"]=c.fix;if(c.booked&&c.ovc){const k=c.ovc;(wonOf[k]=wonOf[k]||[]).push(c)}});
   const cp={};list.forEach(c=>(c.coaching||[]).forEach(x=>{if(!x||!x.category)return;const o=cp[x.category]=cp[x.category]||{n:0,note:"",who:{}};o.n++;if(!o.note&&x.note)o.note=x.note;if(c.rep)o.who[c.rep]=(o.who[c.rep]||0)+1}));
   const cpRows=Object.entries(cp).sort((a,b)=>b[1].n-a[1].n).slice(0,5);
-  const reps=repRows(list.filter(c=>!isMissed(c)&&c.rep!=="Unassigned")).filter(r=>r.mql>0).sort((a,b)=>a.rate-b.rate);
-  const others=repRows(list.filter(c=>isMissed(c)||c.rep==="Unassigned")).filter(r=>r.mql>0);
-  const base=winLeads().filter(c=>!S.rep||c.rep===S.rep);
+  const rr=repRows(list),eff=effort(list);
+  const reps=rr.filter(r=>r.rep!=="Not reached yet"&&r.rep!=="Unassigned"&&(r.mql>0||eff.by[r.rep])).sort((a,b)=>(a.rate==null)-(b.rate==null)||a.rate-b.rate);
+  Object.keys(eff.by).forEach(n=>{if(!reps.some(r=>r.rep===n)&&!REP_STATES.includes(n))reps.push({rep:n,rate:null,booked:0,mql:0})});
+  const others=rr.filter(r=>(r.rep==="Not reached yet"||r.rep==="Unassigned")&&r.mql>0);
+  const base=S.rep?byRep(winLeads(),S.rep):winLeads();
   const med=a=>{a=a.filter(x=>x!=null).sort((x,y)=>x-y);if(!a.length)return null;const m=a[Math.floor(a.length/2)];return m<90?m+" min":m<2880?Math.round(m/60)+" hr":Math.round(m/1440)+" days"};
   const G={};["call","form","giveaway"].forEach(k=>{const l=base.filter(c=>kindOf(c)===k&&c.mql),b=l.filter(c=>c.booked).length,u=base.filter(c=>kindOf(c)===k&&c.untagged).length;G[k]={leads:l.length,booked:b,untag:u,inprog:l.length-b,rate:pct(b,l.length),tt:k==="call"?null:med(l.map(c=>c.ttc))}});
   const kinds=S.cfg.giveaway===false?["call","form"]:["call","form","giveaway"];if(S.cfg.giveaway===false)G.giveaway={leads:0,booked:0,untag:0,inprog:0};
@@ -403,7 +423,7 @@ function viewDashboard(){
   S.dash={rate:selRate,leads:sel.leads,booked:sel.booked,total:S.camp==="call"?rawCount():S.camp==="all"?rawCount()+nForms:nForms,
     totalLabel:S.camp==="call"?"Total Calls":S.camp==="all"?"Calls + Forms":"Total Forms",totalSub:S.camp==="call"?"Inbound, abandoned calls left out":S.camp==="all"?"Inbound calls and form submissions":"Form submissions in these dates"};
   const w=windowOf(S.range);let delta=null;
-  if(S.range!==0&&S.range!=="0"&&w.days&&w.days<400){const pw={start:addDays(w.start,-w.days),end:w.start,days:w.days},pl=winLeads(pw).filter(c=>campOk(c)&&(!S.rep||c.rep===S.rep)&&c.mql);
+  if(S.range!==0&&S.range!=="0"&&w.days&&w.days<400){const pw={start:addDays(w.start,-w.days),end:w.start,days:w.days},pl=(S.rep?byRep(winLeads(pw),S.rep):winLeads(pw)).filter(c=>campOk(c)&&c.mql);
     if(pl.length&&selRate!=null)delta=selRate-pct(pl.filter(c=>c.booked).length,pl.length)}
   const cls=r=>r==null?"":r>=t?"good":r>=t-25?"mid":"bad";
   return `<div class="toprow"><div class="seg" role="group" aria-label="Which leads to show">${kinds.map(k=>`<button data-act="kind" data-k="${k}" class="${S.camp===k?"on":""}" aria-pressed="${S.camp===k}">${KIND[k]} <b>${pctTxt(G[k].rate)}</b></button>`).join("")}</div>${syncHtml()}</div>
@@ -421,11 +441,11 @@ function viewDashboard(){
       ${cpRows.length?`<h3 class="h3">Top coaching points</h3><div class="cps">${cpRows.map(([k,o])=>`<div class="cp"><div class="t"><b>${esc(k)}</b><span>${fmt(o.n)} ${o.n===1?"call":"calls"}${Object.keys(o.who).filter(n=>(S.cfg.reps||[]).includes(n)).length?" · "+Object.entries(o.who).filter(x=>(S.cfg.reps||[]).includes(x[0])).map(x=>esc(x[0])+" "+x[1]).join(", "):""}</span></div><div class="sub">${esc(o.note)}</div></div>`).join("")}</div>`:""}
     </div>
     <div class="card" id="coaching"><div class="cardhead"><h2>CSR Coaching Opportunities</h2><a class="go" href="#reps" aria-label="Open performance by rep">→</a></div>
-      ${reps.length||others.length?`<div class="tablewrap"><table class="csr"><thead><tr><th>CSR</th><th class="num">Booking Rate</th><th class="num">Booked / Qualified</th></tr></thead><tbody>
-      ${reps.map(r=>`<tr><td><a href="#reps" data-act="rep" data-rep="${esc(r.rep)}">${esc(r.rep)}</a></td><td class="num"><span class="rt ${cls(r.rate)}">${r.rate}%</span></td><td class="num">${fmt(r.booked)} / ${fmt(r.mql)}</td></tr>`).join("")}
-      ${others.map(r=>`<tr class="oth"><td>${r.rep==="Unassigned"?"Rep not identified":"Not called back yet"}</td><td class="num"><span class="rt">${r.rate}%</span></td><td class="num">${fmt(r.booked)} / ${fmt(r.mql)}</td></tr>`).join("")}
-      <tr class="tot"><td>Team total</td><td class="num"><span class="rt ${cls(all0.rate)}">${pctTxt(all0.rate)}</span></td><td class="num">${fmt(all0.booked)} / ${fmt(all0.mql)}</td></tr>
-      </tbody></table><div class="sub" style="margin-top:8px">The team rate is total booked ÷ total qualified, so a rep with more leads moves it more. It is not the average of the reps' percentages.</div></div>`:`<div class="empty">No leads in this period.</div>`}
+      ${reps.length||others.length?`<div class="tablewrap"><table class="csr"><thead><tr><th>CSR</th><th class="num">Booking Rate</th><th class="num">Booked / Qualified</th><th class="num" title="Forms, voicemails and missed calls this rep called back / got on the phone">Called back / Reached</th></tr></thead><tbody>
+      ${reps.map(r=>`<tr><td><a href="#reps" data-act="rep" data-rep="${esc(r.rep)}">${esc(r.rep)}</a></td><td class="num"><span class="rt ${cls(r.rate)}">${r.rate}%</span></td><td class="num">${fmt(r.booked)} / ${fmt(r.mql)}</td><td class="num">${eff.by[r.rep]?fmt(eff.by[r.rep].called)+" / "+fmt(eff.by[r.rep].reached):"–"}</td></tr>`).join("")}
+      ${others.map(r=>`<tr class="oth"><td>${r.rep==="Unassigned"?"Rep not identified":"Not called back yet"}</td><td class="num"><span class="rt">${r.rate}%</span></td><td class="num">${fmt(r.booked)} / ${fmt(r.mql)}</td><td class="num"></td></tr>`).join("")}
+      <tr class="tot"><td>Team total</td><td class="num"><span class="rt ${cls(all0.rate)}">${pctTxt(all0.rate)}</span></td><td class="num">${fmt(all0.booked)} / ${fmt(all0.mql)}</td><td class="num">${fmt(eff.n)} / ${fmt(eff.reached)}</td></tr>
+      </tbody></table><div class="sub" style="margin-top:8px">Each rep's qualified count is the qualified people they had a real conversation with (20+ seconds answered, or 45+ seconds on a callback). A person two reps talked to counts for both, and only the rep who set the appointment gets the booking, so the rep rows can add up to more than the team total. The team counts each person once.<br><b>Called back / Reached</b> covers forms, voicemails and missed calls: how many people the rep called back and how many they got on the phone. Team: ${fmt(eff.n)} needed a callback, ${pctTxt(pct(eff.reached,eff.n))} reached${eff.med!=null?", first call after a median "+durTxt(eff.med):""}.</div></div>`:`<div class="empty">No leads in this period.</div>`}
     </div>
   </section>`}
 
@@ -501,12 +521,12 @@ function viewReview(){
   </tbody></table></div>${list.length>200?`<div class="sub">Showing the newest 200. Narrow the dates or pick a rep to see others.</div>`:""}`:`<div class="empty">No calls in this period.</div>`}</section>`}
 
 function viewReps(){
-  const rows=repRows(filtered().filter(c=>!isMissed(c))).sort((a,b)=>(a.rate==null)-(b.rate==null)||a.rate-b.rate);const t=S.cfg.target;
+  const fl=winLeads().filter(campOk),eff=effort(fl),rows=repRows(fl).filter(r=>!REP_STATES.includes(r.rep)).sort((a,b)=>(a.rate==null)-(b.rate==null)||a.rate-b.rate);const t=S.cfg.target;
   const shown=S.rep?rows.filter(r=>r.rep===S.rep):rows;
   return filtersHtml()+(shown.length?`<section class="grid repcards">${shown.map(r=>{
     const notes=r.calls.filter(c=>c.mql&&!c.booked&&c.coaching&&c.coaching.length).slice(0,3);
     return `<div class="card"><div class="cardhead"><h2>${esc(r.rep)}</h2>${pill(r.rate)}</div>
-      <div class="hero-row"><div class="big">${pctTxt(r.rate)}</div><span class="sub">${fmt(r.booked)} booked of ${fmt(r.mql)} MQLs, ${fmt(r.total)} calls</span></div>
+      <div class="hero-row"><div class="big">${pctTxt(r.rate)}</div><span class="sub">${fmt(r.booked)} booked of ${fmt(r.mql)} qualified people they talked to${eff.by[r.rep]?` · called back ${fmt(eff.by[r.rep].called)}, reached ${fmt(eff.by[r.rep].reached)}`:""}</span></div>
       <div class="meter"><i style="width:${r.rate||0}%"></i><em style="left:${t}%"><span>Target ${t}%</span></em></div>
       <div class="label">Top coaching points</div>
       ${r.coach.length?`<ul class="tight">${r.coach.slice(0,3).map(k=>`<li>${esc(k[0])} <span class="sub">(${k[1]} calls)</span></li>`).join("")}</ul>`:`<div class="sub">None flagged.</div>`}
@@ -557,7 +577,7 @@ function viewAdd(){
 function viewAudit(){
   const raw=allCalls(),w=windowOf(S.range),inw=raw.filter(c=>inWin(c,w)),cnt=f=>fmt(inw.filter(f).length);
   const ts=raw.map(c=>new Date(c.ts).getTime()).filter(x=>x>0),lo=ts.length?shortDate(Math.min.apply(null,ts)):"none",hi=ts.length?shortDate(Math.max.apply(null,ts)):"none";
-  const base=winLeads().filter(c=>!S.rep||c.rep===S.rep);
+  const base=S.rep?byRep(winLeads(),S.rep):winLeads();
   const rows=["call","form","giveaway"].filter(k=>k!=="giveaway"||S.cfg.giveaway!==false).map(k=>{const l=base.filter(c=>kindOf(c)===k),q=l.filter(c=>c.mql),b=q.filter(c=>c.booked).length,u=l.filter(c=>c.untagged).length;
     return `<tr><td>${KIND[k]}</td><td class="num">${fmt(l.length)}</td><td class="num">${fmt(l.length-q.length-u)}</td><td class="num">${fmt(b)}</td><td class="num">${fmt(q.length-b)}</td><td class="num">${fmt(u)}</td><td class="num">${fmt(q.length)}</td><td class="num"><b>${pctTxt(pct(b,q.length))}</b></td></tr>`}).join("");
   const sel=S.camp==="all"?base.filter(c=>c.mql):base.filter(c=>c.mql&&kindOf(c)===S.camp);
@@ -614,7 +634,8 @@ function viewSetup(){
     <li><b>Abandoned calls are never counted.</b> When CallRail marks an inbound call abandoned (the caller hung up before it rang through), it is left out of total calls, leads and the rates, whatever tag it carries. Missed calls and voicemails still count.</li>
     <li><b>Outbound calls are never counted.</b> A tag on an outbound call is ignored.</li>
     <li><b>Tags are re-checked on every sync</b> for the last 30 days of inbound calls and forms, so a changed tag changes the numbers.</li>
-    <li><b>Which rep owns a lead:</b> an answered inbound call belongs to the rep who answered it. A form, missed call or voicemail belongs to the first rep who gets the person on the phone. The rep's name comes from CallRail's own record of which user handled the call; the greeting in the recording is only used when CallRail has no match. Until someone talks to the person it shows as Not reached yet and counts in the team rate but not in any rep's rate.</li>
+    <li><b>Which rep gets a lead:</b> every rep who had a real conversation with the person (an answered call of 20+ seconds, or a callback of 45+ seconds that they picked up) counts that qualified lead in their own total. Only the rep who set the appointment counts it as booked: the rep on the call tagged Appointment Set if that was a real conversation, otherwise the last rep who talked to them, otherwise the first rep who called them back. Rep names come from CallRail's own record of which user handled each call. People nobody has talked to yet show as Not called back yet and count in the team rate but not in any rep's rate.</li>
+    <li><b>Called back / Reached:</b> for forms, voicemails and missed calls (not spam or invalid numbers), how many people each rep called back and how many they got on the phone, plus the team's share reached and the median time to the first callback.</li>
     <li><b>What worked on booked calls:</b> Claude also reads booked conversations for any hesitation the caller raised and what the rep said to get past it. The dashboard shows that next to the matching objection, with a Listen link, so reps can learn from a real call.</li>
     <li><b>Why a lead didn't book:</b> Claude reads the transcript of every unbooked conversation and records the specific reason and what the rep should say next time. Reasons come from a standing list that grows when a call doesn't fit any of them. On the Coaching page you can change the reason on any lead; your corrections are shown to Claude as examples for later calls.</li>
     <li><b>Recordings are for coaching only:</b> the transcript supplies the rep's name, why a lead did not book, and the coaching points. It never decides a result.</li>
@@ -631,7 +652,7 @@ function viewSetup(){
 function route(){const h=location.hash.replace("#","");return ROUTES.some(r=>r[0]===h)?h:"dashboard"}
 function render(){
   const r=route();S.lv=buildLeads();S.outIdx={};allCalls().forEach(c=>{if(c.direction==="outbound"){const d=digits(c.phone);(S.outIdx[d]=S.outIdx[d]||[]).push(c.ts)}});const wNav=windowOf(S.range),ud=S.lv.filter(c=>c.untagged&&inWin(c,wNav)).length;
-  $("#nav").innerHTML=`<span class="cc">${IC.phone}Call Center</span>`+ROUTES.filter(x=>S.role!=="csr"||(x[0]!=="setup"&&x[0]!=="audit")).map(x=>`<a href="#${x[0]}" class="${x[0]===r?"on":""}${x[0]==="audit"||x[0]==="setup"?" minor":""}"${x[0]===r?' aria-current="page"':""}>${x[1]}${x[0]==="undispositioned"&&ud?`<span class="count">${fmt(ud)}</span>`:""}</a>`).join("")+(S.role==="owner"?`<a href="/users" class="minor">People</a>`:"")+`<a href="#" class="minor" data-act="logout">Sign out</a>`;
+  $("#nav").innerHTML=`<span class="cc">${IC.phone}Call Center</span>`+ROUTES.filter(x=>S.role!=="csr"||(x[0]!=="setup"&&x[0]!=="audit")).map(x=>`<a href="#${x[0]}" class="${x[0]===r?"on":""}${x[0]==="audit"||x[0]==="setup"?" minor":""}"${x[0]===r?' aria-current="page"':""}>${x[1]}${x[0]==="undispositioned"&&ud?`<span class="count">${fmt(ud)}</span>`:""}</a>`).join("")+(S.role==="owner"||S.role==="manager"?`<a href="/users" class="minor">People</a>`:"")+`<a href="#" class="minor" data-act="logout">Sign out</a>`;
   $("#banner").innerHTML=S.loading?(S.slow?`<div class="banner">Your calls can't be reached yet. Still trying.</div>`:"")
     :usingExamples()?`<div class="banner"><b>These are example calls, not yours.</b> They show how the dashboard works. They disappear as soon as you <a class="link" href="#add-calls">add your first real call</a>.</div>`:"";
   if(S.loading&&r!=="setup"&&r!=="add-calls"){$("#hero").innerHTML=heroHtml(r);$("#view").innerHTML=`<div class="card empty" style="margin-top:18px">Loading your calls…</div>`;return}

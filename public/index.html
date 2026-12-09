@@ -307,14 +307,19 @@ function buildLeads(){
     /* Credit (agreed Dec 9): every rep who had a real conversation with this person counts the lead in their total; only the rep who set the appointment counts it as booked.
        Who set it: the rep on the tagged call if that call was a real conversation, otherwise the last rep who had a real conversation with them, otherwise the first rep who called them back. */
     const talked=cs.filter(c=>realRep(c)&&!isMissed(c)),talkers=[...new Set(talked.map(c=>normRep(repOf(c))))];
-    const bsrc=isConv(r)&&!vm&&realRep(r)?r:talked.length?talked[talked.length-1]:named&&realRep(named)?named:null,booker=booked0&&bsrc?normRep(repOf(bsrc)):"";
+    /* When two or more reps talked to a booked customer, the server reads each of their conversations; the rep on the one where a new appointment was agreed gets the booking.
+       A manager's "Booked by" choice overrides it. Otherwise: the tagged call's rep, then the last rep who talked to them, then the first rep who called them back. */
+    const yesReps=[...new Set(talked.filter(c=>c.set2==="booked").map(c=>normRep(repOf(c))))];
+    const bsrc=isConv(r)&&!vm&&realRep(r)?r:talked.length?talked[talked.length-1]:named&&realRep(named)?named:null;
+    const booker=!booked0?"":r.bookerFix?r.bookerFix:yesReps.length===1?yesReps[0]:bsrc?normRep(repOf(bsrc)):"";
+    const bookSrc=!booked0?"":r.bookerFix?"manager":yesReps.length===1&&talkers.length>1?"recording":"";
     /* Callback effort, for forms, voicemails and missed calls: who called them back, who reached them, and how fast the first call went out. */
     const cb=isForm||vm?{callers:[...new Set(tries.map(c=>normRep(repOf(c))))],reachedBy:[...new Set(talked.filter(c=>c.direction==="outbound").map(c=>normRep(repOf(c))))],reached:talked.length>0,first:tries.length?Math.round((T(tries[0])-t0)/60000):null,junk:(r.tags||[]).some(t=>/spam|invalid/i.test(t))}:null;
     cs.forEach(c=>(c.coaching||[]).forEach(x=>{if(coaching.length<4)coaching.push(x)}));
     const booked=st==="booked",not=st==="not";
     out.push(Object.assign({},r,{tid:(last||r).id,ids:[r.id],direction:"inbound",isForm,
       mql:!not&&st!=="",booked,untagged:st==="",csr:booked?"Appointment Set":not?(r.tags||[]).filter(x=>T_NOT.includes(String(x).toLowerCase()))[0]||"Unqualified Lead":st==="qual"?"In Progress":"Not dispositioned",
-      rep:named?normRep(repOf(named)):(vm||isForm||!cs.length?"Not reached yet":"Unassigned"),repSrc:named?(named.agent&&named.agent!=="none"?"CallRail":"greeting"):"",talkers,booker,cb,rec:(last&&last.rec)||r.rec||"",fix:why?why.fixnote||"":"",ovc:booked?((cs.filter(c=>c.ovc).pop()||{}).ovc||""):"",ovnote:booked?((cs.filter(c=>c.ovc).pop()||{}).ovnote||""):"",kind:isForm?(isGive(r)?"giveaway":"form"):"call",
+      rep:named?normRep(repOf(named)):(vm||isForm||!cs.length?"Not reached yet":"Unassigned"),repSrc:named?(named.agent&&named.agent!=="none"?"CallRail":"greeting"):"",talkers,booker,bookSrc,yesReps,cb,rec:(last&&last.rec)||r.rec||"",fix:why?why.fixnote||"":"",ovc:booked?((cs.filter(c=>c.ovc).pop()||{}).ovc||""):"",ovnote:booked?((cs.filter(c=>c.ovc).pop()||{}).ovnote||""):"",kind:isForm?(isGive(r)?"giveaway":"form"):"call",
       ttc:isForm&&cs.length?Math.round((T(cs[0])-t0)/60000):null,
       summary:isForm?((r.summary||"")+(last&&last.summary?" Call: "+last.summary:"")):(r.summary||""),
       objection:booked||not?null:(why?canonObj(why.objection):cs.length?"Waiting to be read":isForm?"Form, not called back yet":vm?"Voicemail, not called back yet":shortAns?"Caller hung up or call dropped":"Waiting to be read"),
@@ -349,7 +354,9 @@ function winLeads(w0){const w=w0||windowOf(S.range),out=[],by={};
   // An abandoned call is never a lead on its own, but if the CSR put Appointment Set on it, that tag still counts for the same caller's real call.
   const abBooked=new Set(allCalls().filter(c=>isAband(c)&&!IGNORE.includes(c.phone)&&inWin(c,w)&&tagState(c)==="booked").map(c=>digits(c.phone)));
   (S.lv||[]).forEach(c=>{if(!inWin(c,w))return;const d=digits(c.phone);if(c.kind!=="call"||d.length!==10){out.push(c);return}(by[d]=by[d]||[]).push(c)});
-  Object.keys(by).forEach(d=>{const a=by[d],pick=a.find(c=>c.booked)||a.find(c=>!c.untagged)||a[0],fix=!pick.booked&&abBooked.has(d)?{booked:true,mql:true,untagged:false,note:"Appointment Set was tagged on this caller's abandoned call."}:{};const tk=[...new Set(a.flatMap(c=>c.talkers||[]))],bk=pick.booker||(fix.booked?(tk[tk.length-1]||""):"");out.push(Object.assign({},pick,fix,{ids:a.map(c=>c.id),nCalls:a.length,talkers:tk,booker:bk}))});
+  Object.keys(by).forEach(d=>{const a=by[d],pick=a.find(c=>c.booked)||a.find(c=>!c.untagged)||a[0],fix=!pick.booked&&abBooked.has(d)?{booked:true,mql:true,untagged:false,note:"Appointment Set was tagged on this caller's abandoned call."}:{};const tk=[...new Set(a.flatMap(c=>c.talkers||[]))],fx=a.find(c=>c.bookerFix),yr=[...new Set(a.flatMap(c=>c.yesReps||[]))],
+    bk=fx?fx.bookerFix:yr.length===1?yr[0]:pick.booker||(fix.booked?(tk[tk.length-1]||""):""),bs=fx?"manager":yr.length===1&&tk.length>1?"recording":pick.bookSrc||"";
+    out.push(Object.assign({},pick,fix,{ids:a.map(c=>c.id),nCalls:a.length,talkers:tk,booker:bk,bookSrc:bs}))});
   return out.sort((a,b)=>new Date(b.ts)-new Date(a.ts))}
 /* Which reps a lead counts for: everyone who had a real conversation with the person, plus whoever set the appointment. */
 const repsOf=c=>{const r=[...(c.talkers||[])];if(c.booked&&c.booker&&!r.includes(c.booker))r.push(c.booker);return r};
@@ -545,6 +552,7 @@ function viewCalls(){
 function detailHtml(c){
   const st=c.mql?(c.booked?"booked":"unbooked"):"none";const tr=S.transcripts[c.id];
   return `<div class="detail">${c.rec?`<div><a class="btn listen" href="${esc(c.rec)}" target="_blank" rel="noopener">▶ Listen to this call in CallRail</a></div>`:""}<div>${esc(c.summary||"")}</div>${c.quality&&QUAL[c.quality]?`<div><b>Call quality:</b> ${QUAL[c.quality]}${c.quality_why?". "+esc(c.quality_why):""}</div>`:""}
+  ${c.booked&&c.booker?`<div><b>Booked by:</b> ${S.canEdit===true&&!c.example&&repsOf(c).length>1?`<select data-ch="bookby" data-id="${esc(c.id)}" aria-label="Who set the appointment">${repsOf(c).map(n=>`<option${c.booker===n?" selected":""}>${esc(n)}</option>`).join("")}</select>`:esc(c.booker)} <span class="sub">${c.bookSrc==="manager"?"set by a manager":c.bookSrc==="recording"?"from the recordings":repsOf(c).length>1?"from the tagged call or the last conversation":""}</span></div>`:""}
   ${c.mql&&!c.booked?`<div><b>Why it didn't book:</b> ${esc(c.objection||"Other")}. ${esc(c.reason||"")}</div>`:""}
   ${c.coaching&&c.coaching.length?`<div><b>Coaching points</b><ul class="tight">${c.coaching.map(k=>`<li><b>${esc(k.category)}:</b> ${esc(k.note)}</li>`).join("")}</ul></div>`:""}
   ${c.example?`<div class="sub">This is an example call. Real calls can be corrected here.</div>`:`<div class="row">
@@ -634,7 +642,7 @@ function viewSetup(){
     <li><b>Abandoned calls are never counted.</b> When CallRail marks an inbound call abandoned (the caller hung up before it rang through), it is left out of total calls, leads and the rates, whatever tag it carries. Missed calls and voicemails still count.</li>
     <li><b>Outbound calls are never counted.</b> A tag on an outbound call is ignored.</li>
     <li><b>Tags are re-checked on every sync</b> for the last 30 days of inbound calls and forms, so a changed tag changes the numbers.</li>
-    <li><b>Which rep gets a lead:</b> every rep who had a real conversation with the person (an answered call of 20+ seconds, or a callback of 45+ seconds that they picked up) counts that qualified lead in their own total. Only the rep who set the appointment counts it as booked: the rep on the call tagged Appointment Set if that was a real conversation, otherwise the last rep who talked to them, otherwise the first rep who called them back. Rep names come from CallRail's own record of which user handled each call. People nobody has talked to yet show as Not called back yet and count in the team rate but not in any rep's rate.</li>
+    <li><b>Which rep gets a lead:</b> every rep who had a real conversation with the person (an answered call of 20+ seconds, or a callback of 45+ seconds that they picked up) counts that qualified lead in their own total. Only the rep who set the appointment counts it as booked. When two or more reps talked to a booked customer, the recordings decide: the rep on the conversation where a new appointment was agreed gets it, and a manager can change it under Booked by on the call. Otherwise it's the rep on the call tagged Appointment Set if that was a real conversation, then the last rep who talked to them, then the first rep who called them back. Rep names come from CallRail's own record of which user handled each call. People nobody has talked to yet show as Not called back yet and count in the team rate but not in any rep's rate.</li>
     <li><b>Called back / Reached:</b> for forms, voicemails and missed calls (not spam or invalid numbers), how many people each rep called back and how many they got on the phone, plus the team's share reached and the median time to the first callback.</li>
     <li><b>What worked on booked calls:</b> Claude also reads booked conversations for any hesitation the caller raised and what the rep said to get past it. The dashboard shows that next to the matching objection, with a Listen link, so reps can learn from a real call.</li>
     <li><b>Why a lead didn't book:</b> Claude reads the transcript of every unbooked conversation and records the specific reason and what the rep should say next time. Reasons come from a standing list that grows when a call doesn't fit any of them. On the Coaching page you can change the reason on any lead; your corrections are shown to Claude as examples for later calls.</li>
@@ -685,6 +693,7 @@ document.addEventListener("change",e=>{
   else if(ch==="objset"){upd(id,{objection:el.value,objFixed:true,why2:2}).then(()=>{toast("Reason changed. Future calls will be judged the same way.");render()}).catch(()=>toast("Not saved. You need edit access."))}
   else if(ch==="follow")setFu(id,{status:el.value});
   else if(ch==="e-rep")leadIds(id).forEach(i=>patch(i,{rep:el.value}));
+  else if(ch==="bookby")leadIds(id).forEach(i=>patch(i,{bookerFix:el.value}));
   else if(ch==="e-obj")leadIds(id).forEach(i=>patch(i,{objection:el.value}));
   else if(ch==="e-grade")patch(id,{grade:el.value||null},true);
   else if(ch==="e-note")patch(id,{note:el.value.slice(0,500)},true);

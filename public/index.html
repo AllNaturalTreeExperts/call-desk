@@ -357,7 +357,7 @@ const campOk=c=>S.camp==="all"||kindOf(c)===S.camp;
 const LOCS=["Christiansburg","Charlottesville"];
 const ZIP_CV=/^(20[0-9]|21[0-9]|22[0-9]|23[0-9]|244|245)/,ZIP_CB=/^(24[0-36-9]|25|26|27|28)/;
 const RX_CV=/c['’]?ville|charlottesville|central\s*va/i,RX_CB=/c['’]?burg|christiansburg|swva|roanoke|blacksburg|radford|salem/i;
-function locOf(c){const own=locOwn(c);if(own)return own;const d=digits(c.phone);return d.length===10?(phoneLocs().get(d)||""):""}
+function locOf(c){const own=locOwn(c,true);if(own)return own;const d=digits(c.phone),b=d.length===10?phoneLocs().get(d):"";return b||locOwn(c)}
 /* A call with nothing to go on takes the location of another record from the same phone number (usually their form). */
 let _pl=null,_pln=-1;function phoneLocs(){const a=allCalls();if(_pl&&_pln===a.length)return _pl;_pl=new Map();_pln=a.length;
   a.forEach(c=>{if(c.direction==="outbound")return;const d=digits(c.phone);if(d.length!==10||_pl.has(d))return;const l=locOwn(c,true);if(l)_pl.set(d,l)});return _pl}
